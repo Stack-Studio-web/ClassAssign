@@ -9,8 +9,8 @@ const {
   resolveFacultyDepartment,
 } = require("../utils/facultyDepartments");
 
-assert.strictEqual(FACULTY_DEPARTMENTS.length, 15);
-assert.strictEqual(listFacultyDepartments().length, 15);
+assert.strictEqual(FACULTY_DEPARTMENTS.length, 16);
+assert.strictEqual(listFacultyDepartments().length, 16);
 
 const expectCode = (raw, code) => {
   const r = resolveFacultyDepartment(raw);
@@ -30,6 +30,16 @@ expectCode("Computer Science and Engineering (CSE)", "CSE");
 expectCode("e&i", "E&I");
 expectCode("E & I", "E&I");
 expectCode("School of Foundation Science", "SFS");
+expectCode("MCA", "MCA");
+expectCode("Master's of Computer Application", "MCA");
+expectCode("Master's of Computer Application (MCA)", "MCA");
+expectCode("Master of Computer Applications", "MCA");
+expectCode("Master of Computer Applications (MCA)", "MCA");
+expectCode("Master in Computer Applications", "MCA");
+expectCode("Master's in Computer Applications", "MCA");
+expectCode("Masters in Computer Applications", "MCA");
+expectCode("MCA - Master of Computer Applications", "MCA");
+expectCode("m.c.a", "MCA");
 
 const bad = resolveFacultyDepartment("Computer Sci");
 assert.strictEqual(bad.ok, false);
@@ -38,4 +48,4 @@ assert.match(bad.error, /Unknown department/i);
 const labels = listFacultyDepartments().map((d) => d.label);
 assert.ok(labels.every((l) => /\(.+\)$/.test(l)));
 
-console.log("✅ faculty department list & resolution OK (15 departments)");
+console.log("✅ faculty department list & resolution OK (16 departments)");

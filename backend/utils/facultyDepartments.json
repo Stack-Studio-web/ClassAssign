@@ -2,6 +2,7 @@
   { "name": "Computer Science and Engineering", "code": "CSE" },
   { "name": "Information Technology", "code": "IT" },
   { "name": "Artificial Intelligence and Data Science", "code": "AD" },
+  { "name": "Master's of Computer Application", "code": "MCA" },
   { "name": "Electronics and Communication Engineering", "code": "ECE" },
   { "name": "Electrical and Electronics Engineering", "code": "EEE" },
   { "name": "Civil Engineering", "code": "CE" },

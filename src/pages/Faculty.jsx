@@ -711,7 +711,11 @@ export default function Faculty() {
                     onChange={(code) =>
                       setManualData({ ...manualData, department: code })
                     }
-                    options={facultyDepartmentOptions}
+                    options={
+                      facultyDepartmentOptions.length
+                        ? facultyDepartmentOptions
+                        : undefined
+                    }
                     required
                     placeholder="Search faculty department (CSE, IT, …)"
                   />
