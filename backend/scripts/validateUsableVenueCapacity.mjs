@@ -193,6 +193,24 @@ function testWiring() {
   console.log("✓ Allotment uses usable-capacity pre-check + diagnostics");
 }
 
+function testSingleCourseOverflowUsable() {
+  const standard = Array.from({ length: 10 }, () => [3, 2, 2, 3]);
+  const v = {
+    uuid: "sc315",
+    name: "SC315",
+    singleCourseMode: true,
+    benchesRow: 11,
+    benchesCol: 4,
+    rowConfigs: [...standard, [2, 0, 0, 0]],
+    capacity: 102,
+  };
+  assert.strictEqual(physicalCapacityOf(v), 10 * 10 + 2);
+  assert.strictEqual(usableCapacityForSingleCourse(v), 10 * 6 + 2);
+  v.rowConfigs = [...standard, [3, 0, 0, 0]];
+  assert.strictEqual(usableCapacityForSingleCourse(v), 10 * 6 + 3);
+  console.log("✓ SC overflow last row adds 2 or 3 usable seats");
+}
+
 function main() {
   testTwoSeatHalvesUsable();
   testFifteenVenuesNetworkTheoryScenario();
@@ -201,6 +219,7 @@ function main() {
   testDiagnosticsFormat();
   testAllSingleSeatLayoutFillsEverySeat();
   testWiring();
+  testSingleCourseOverflowUsable();
   console.log("\nAll usable venue capacity checks passed.");
 }
 

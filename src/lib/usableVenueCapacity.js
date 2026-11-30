@@ -16,8 +16,7 @@ import {
   defaultRowConfigsForVenue,
 } from "./benchConfigOverride.js";
 import {
-  effectiveLayoutFromRowConfigs,
-  isSingleCourseLayout,
+  parseSingleCourseRowConfigs,
   singleCourseUsableCapacity,
   SINGLE_COURSE_BLOCKED,
 } from "./singleCourseSeating.js";
@@ -90,12 +89,13 @@ export function usableCapacityForSingleCourse(venue, { allowAdjacent = false } =
 
   // Optional Single-Course Mode: blocked seats define usable capacity (no adjacency).
   if (venue?.singleCourseMode) {
-    const layout = effectiveLayoutFromRowConfigs(rowConfigs);
-    if (isSingleCourseLayout(layout)) {
+    const parsed = parseSingleCourseRowConfigs(rowConfigs);
+    if (parsed.ok) {
       return singleCourseUsableCapacity(
-        layout,
-        rows,
-        venue.singleCourseBlocked || SINGLE_COURSE_BLOCKED
+        parsed.layout,
+        parsed.totalRows,
+        venue.singleCourseBlocked || SINGLE_COURSE_BLOCKED,
+        parsed.overflowRow
       );
     }
   }

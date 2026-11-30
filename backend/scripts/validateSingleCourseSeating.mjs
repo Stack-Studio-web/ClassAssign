@@ -30,6 +30,7 @@ const {
   applySingleCourseAllocationToGrid,
   isBlockedSeat,
   effectiveLayoutFromRowConfigs,
+  parseSingleCourseRowConfigs,
 } = await import("../../src/lib/singleCourseSeating.js");
 
 const { encodeBenchConfigForStorage } = await import(
@@ -469,6 +470,136 @@ function testGroupingKeysNotCourseCodeOnly() {
   console.log("✓ grouping keys are courseCode+department+batch (not courseCode alone)");
 }
 
+function scRows(n, overflow = null) {
+  const rows = Array.from({ length: n }, () => [...SINGLE_COURSE_LAYOUT]);
+  if (overflow) rows.push([...overflow]);
+  return rows;
+}
+
+function testOverflowRowParserAndSc315() {
+  const std = scRows(10);
+  const okStd = parseSingleCourseRowConfigs(std);
+  assert.strictEqual(okStd.ok, true);
+  assert.strictEqual(okStd.overflowRow, null);
+  assert.strictEqual(okStd.standardRows, 10);
+
+  const two = parseSingleCourseRowConfigs(scRows(10, [2, 0, 0, 0]));
+  assert.strictEqual(two.ok, true, two.message);
+  assert.deepStrictEqual(two.overflowRow, [2, 0, 0, 0]);
+  assert.strictEqual(two.standardRows, 10);
+  assert.strictEqual(two.totalRows, 11);
+  assert.strictEqual(
+    singleCourseUsableCapacity(
+      two.layout,
+      two.totalRows,
+      SINGLE_COURSE_BLOCKED,
+      two.overflowRow
+    ),
+    10 * 6 + 2
+  );
+  assert.strictEqual(
+    singleCoursePhysicalCapacity(two.layout, two.totalRows, two.overflowRow),
+    10 * 10 + 2
+  );
+
+  const three = parseSingleCourseRowConfigs(scRows(10, [3, 0, 0, 0]));
+  assert.strictEqual(three.ok, true, three.message);
+  assert.strictEqual(
+    singleCourseUsableCapacity(
+      three.layout,
+      three.totalRows,
+      SINGLE_COURSE_BLOCKED,
+      three.overflowRow
+    ),
+    10 * 6 + 3
+  );
+
+  // SC315: uniform-layout helper is [unset]; parser must still accept last overflow.
+  const mixed = scRows(10, [2, 0, 0, 0]);
+  assert.strictEqual(effectiveLayoutFromRowConfigs(mixed), null);
+  assert.strictEqual(parseSingleCourseRowConfigs(mixed).ok, true);
+
+  const notLast = [
+    ...scRows(2),
+    [2, 0, 0, 0],
+    [...SINGLE_COURSE_LAYOUT],
+  ];
+  assert.strictEqual(parseSingleCourseRowConfigs(notLast).ok, false);
+  assert.strictEqual(parseSingleCourseRowConfigs(notLast).code, "OVERFLOW_NOT_LAST");
+
+  assert.strictEqual(parseSingleCourseRowConfigs(scRows(2, [1, 0, 0, 0])).ok, false);
+  assert.strictEqual(parseSingleCourseRowConfigs(scRows(2, [3, 0, 2, 0])).ok, false);
+
+  const twoOverflow = [...scRows(2, [2, 0, 0, 0]), [3, 0, 0, 0]];
+  assert.strictEqual(parseSingleCourseRowConfigs(twoOverflow).ok, false);
+  assert.strictEqual(parseSingleCourseRowConfigs(twoOverflow).code, "MULTI_OVERFLOW");
+
+  const page = read("src/pages/Allotment.jsx");
+  assert.match(page, /parseSingleCourseRowConfigs\(rowConfigs\)/);
+  assert.doesNotMatch(
+    page,
+    /Current applied layout is \[\$\{\(layout \|\| \[\]\)\.join/
+  );
+  console.log("✓ overflow parser: last [2,0,0,0]/[3,0,0,0] OK; invalid layouts rejected; SC315 not [unset]");
+}
+
+function testOverflowSeatingNoDuplicates() {
+  const overflowRow = [2, 0, 0, 0];
+  const rows = 8; // 7 standard + overflow
+  const rowConfigs = scRows(7, overflowRow);
+  const usable = singleCourseUsableCapacity(
+    SINGLE_COURSE_LAYOUT,
+    rows,
+    SINGLE_COURSE_BLOCKED,
+    overflowRow
+  );
+  assert.strictEqual(usable, 42 + 2);
+
+  const students = makeStudents(44);
+  const alloc = allocateSingleCourse(
+    students,
+    SINGLE_COURSE_LAYOUT,
+    rows,
+    SINGLE_COURSE_BLOCKED,
+    { overflowRow }
+  );
+  assert.strictEqual(alloc.ok, true);
+  assert.strictEqual(alloc.seatedCount, 44);
+  assert.strictEqual(alloc.overflowCount, 0);
+  const lastTwo = alloc.seated.slice(42);
+  assert.deepStrictEqual(lastTwo[0].seat, { group: 0, position: 0, row: 7 });
+  assert.deepStrictEqual(lastTwo[1].seat, { group: 0, position: 1, row: 7 });
+  const regs = new Set(alloc.seated.map((s) => s.student.regnNo));
+  assert.strictEqual(regs.size, 44);
+
+  const grid = applySingleCourseAllocationToGrid(alloc, rowConfigs);
+  assert.strictEqual(grid[7][0][0].regnNo, students[42].regnNo);
+  assert.strictEqual(grid[7][0][1].regnNo, students[43].regnNo);
+  for (let r = 0; r < 7; r++) {
+    assert.strictEqual(grid[r][0][1].blocked, true);
+  }
+  assert.ok(!grid[7][0][1]?.blocked);
+
+  const extra = allocateSingleCourse(
+    makeStudents(45),
+    SINGLE_COURSE_LAYOUT,
+    rows,
+    SINGLE_COURSE_BLOCKED,
+    { overflowRow }
+  );
+  assert.strictEqual(extra.seatedCount, 44);
+  assert.strictEqual(extra.overflowCount, 1);
+
+  const activation = validateSingleCourseModeActivation({
+    enabled: true,
+    rowConfigs,
+    students: makeStudents(44),
+  });
+  assert.strictEqual(activation.ok, true);
+  assert.strictEqual(activation.usableCapacity, 44);
+  console.log("✓ overflow seating fills last-row A1/A2 after 42 usable; no dups; blocked skip overflow row");
+}
+
 function main() {
   testModeOffPreservedInWiring();
   testActivationRules();
@@ -485,6 +616,8 @@ function main() {
   testSameCourseCodeSeparateGroups();
   testBugEmptyVenuesNotLockedForLaterGroups();
   testInsufficientVenuesExactOverflow();
+  testOverflowRowParserAndSc315();
+  testOverflowSeatingNoDuplicates();
   console.log("\nAll single-course seating checks passed.");
 }
 

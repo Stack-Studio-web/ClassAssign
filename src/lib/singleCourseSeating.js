@@ -6,6 +6,12 @@
 
 export const SINGLE_COURSE_LAYOUT = Object.freeze([3, 2, 2, 3]);
 
+/** Optional last-row exception only (not allowed on standard rows). */
+export const SINGLE_COURSE_OVERFLOW_LAYOUTS = Object.freeze([
+  Object.freeze([2, 0, 0, 0]),
+  Object.freeze([3, 0, 0, 0]),
+]);
+
 /** Zero-based [group, position] blocked seats: A2, B2, C2, D2. */
 export const SINGLE_COURSE_BLOCKED = Object.freeze([
   Object.freeze([0, 1]),
@@ -35,6 +41,101 @@ export function effectiveLayoutFromRowConfigs(rowConfigs) {
 
 export function isSingleCourseLayout(layout) {
   return layoutsEqualFlat(layout, SINGLE_COURSE_LAYOUT);
+}
+
+export function isSingleCourseOverflowRow(row) {
+  const nums = (row || []).map((n) => Number(n));
+  return SINGLE_COURSE_OVERFLOW_LAYOUTS.some((p) => layoutsEqualFlat(nums, p));
+}
+
+/**
+ * Standard rows must all be [3, 2, 2, 3].
+ * At most one overflow row, and only as the last row: [2, 0, 0, 0] or [3, 0, 0, 0].
+ */
+export function parseSingleCourseRowConfigs(rowConfigs) {
+  if (!Array.isArray(rowConfigs) || rowConfigs.length === 0) {
+    return {
+      ok: false,
+      code: "NO_ROWS",
+      message: "Single-Course Mode requires at least one configured row.",
+      layout: null,
+    };
+  }
+
+  const rows = rowConfigs.map((r) => (Array.isArray(r) ? r.map((n) => Number(n)) : []));
+  const overflowIndexes = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (isSingleCourseOverflowRow(rows[i])) overflowIndexes.push(i);
+  }
+
+  if (overflowIndexes.length > 1) {
+    return {
+      ok: false,
+      code: "MULTI_OVERFLOW",
+      message:
+        "Single-Course Mode allows only one overflow row, as the last row ([2, 0, 0, 0] or [3, 0, 0, 0]).",
+      layout: null,
+    };
+  }
+  if (overflowIndexes.length === 1 && overflowIndexes[0] !== rows.length - 1) {
+    return {
+      ok: false,
+      code: "OVERFLOW_NOT_LAST",
+      message:
+        "Overflow row [2, 0, 0, 0] or [3, 0, 0, 0] must be the last row. All rows above it must be [3, 2, 2, 3].",
+      layout: [...SINGLE_COURSE_LAYOUT],
+    };
+  }
+
+  const overflowRow = overflowIndexes.length === 1 ? [...rows[rows.length - 1]] : null;
+  const standard = overflowRow ? rows.slice(0, -1) : rows;
+
+  if (standard.length === 0) {
+    return {
+      ok: false,
+      code: "NO_STANDARD",
+      message:
+        "Single-Course Mode requires at least one standard row [3, 2, 2, 3] before an overflow row.",
+      layout: null,
+    };
+  }
+
+  const last = rows[rows.length - 1];
+  if (
+    !overflowRow &&
+    !isSingleCourseLayout(last) &&
+    rows.length > 1 &&
+    standard.slice(0, -1).every((r) => isSingleCourseLayout(r))
+  ) {
+    return {
+      ok: false,
+      code: "OVERFLOW_INVALID",
+      message: `Optional overflow row must be [2, 0, 0, 0] or [3, 0, 0, 0]. Got [${(last || []).join(", ") || "unset"}].`,
+      layout: last?.length ? [...last] : null,
+    };
+  }
+
+  for (let i = 0; i < standard.length; i++) {
+    if (!isSingleCourseLayout(standard[i])) {
+      return {
+        ok: false,
+        code: "LAYOUT_MISMATCH",
+        message:
+          `Single-Course Mode requires effective layout [3, 2, 2, 3]. ` +
+          `Current applied layout is [${(standard[i] || []).join(", ") || "unset"}].`,
+        layout: standard[i]?.length ? [...standard[i]] : null,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    layout: [...SINGLE_COURSE_LAYOUT],
+    standardRows: standard.length,
+    totalRows: rows.length,
+    overflowRow,
+    rowConfigs: rows,
+  };
 }
 
 /**
@@ -85,12 +186,20 @@ export function isBlockedSeat(blocked, group, position) {
  * Build usable seat list in allocation order:
  * group → position (skipping blocked) → row 0..rows-1.
  */
+function overflowSeatCount(overflowRow) {
+  if (!isSingleCourseOverflowRow(overflowRow)) return 0;
+  return overflowRow.reduce((s, n) => s + (Number(n) || 0), 0);
+}
+
 export function buildSingleCourseUsableSeats(
   layout = SINGLE_COURSE_LAYOUT,
   rows,
-  blocked = SINGLE_COURSE_BLOCKED
+  blocked = SINGLE_COURSE_BLOCKED,
+  { overflowRow = null } = {}
 ) {
-  const rowCount = Math.max(0, Number(rows) || 0);
+  const hasOverflow = isSingleCourseOverflowRow(overflowRow);
+  const totalRows = Math.max(0, Number(rows) || 0);
+  const standardRows = hasOverflow ? Math.max(0, totalRows - 1) : totalRows;
   const normalized = normalizeBlockedPositions(layout, blocked);
   if (!normalized.ok) {
     return { ok: false, message: normalized.message, seats: [] };
@@ -100,33 +209,53 @@ export function buildSingleCourseUsableSeats(
     const seatsInGroup = Number(layout[group]) || 0;
     for (let position = 0; position < seatsInGroup; position++) {
       if (isBlockedSeat(normalized.blocked, group, position)) continue;
-      for (let row = 0; row < rowCount; row++) {
+      for (let row = 0; row < standardRows; row++) {
         seats.push({ group, position, row });
       }
     }
   }
-  return { ok: true, seats, blocked: normalized.blocked };
+  if (hasOverflow && totalRows > standardRows) {
+    const overflowIndex = standardRows;
+    for (let group = 0; group < overflowRow.length; group++) {
+      const seatsInGroup = Number(overflowRow[group]) || 0;
+      for (let position = 0; position < seatsInGroup; position++) {
+        seats.push({ group, position, row: overflowIndex });
+      }
+    }
+  }
+  return {
+    ok: true,
+    seats,
+    blocked: normalized.blocked,
+    overflowRow: hasOverflow ? [...overflowRow] : null,
+    standardRows,
+  };
 }
 
-export function singleCoursePhysicalCapacity(layout, rows) {
-  const rowCount = Math.max(0, Number(rows) || 0);
+export function singleCoursePhysicalCapacity(layout, rows, overflowRow = null) {
+  const hasOverflow = isSingleCourseOverflowRow(overflowRow);
+  const totalRows = Math.max(0, Number(rows) || 0);
+  const standardRows = hasOverflow ? Math.max(0, totalRows - 1) : totalRows;
   const seatsPerRow = (layout || []).reduce((s, n) => s + (Number(n) || 0), 0);
-  return rowCount * seatsPerRow;
+  return standardRows * seatsPerRow + overflowSeatCount(overflowRow);
 }
 
-export function singleCourseBlockedCount(layout, rows, blocked = SINGLE_COURSE_BLOCKED) {
-  const rowCount = Math.max(0, Number(rows) || 0);
+export function singleCourseBlockedCount(layout, rows, blocked = SINGLE_COURSE_BLOCKED, overflowRow = null) {
+  const hasOverflow = isSingleCourseOverflowRow(overflowRow);
+  const totalRows = Math.max(0, Number(rows) || 0);
+  const standardRows = hasOverflow ? Math.max(0, totalRows - 1) : totalRows;
   const normalized = normalizeBlockedPositions(layout, blocked);
   if (!normalized.ok) return 0;
-  return normalized.blocked.length * rowCount;
+  return normalized.blocked.length * standardRows;
 }
 
 export function singleCourseUsableCapacity(
   layout = SINGLE_COURSE_LAYOUT,
   rows,
-  blocked = SINGLE_COURSE_BLOCKED
+  blocked = SINGLE_COURSE_BLOCKED,
+  overflowRow = null
 ) {
-  const built = buildSingleCourseUsableSeats(layout, rows, blocked);
+  const built = buildSingleCourseUsableSeats(layout, rows, blocked, { overflowRow });
   if (!built.ok) return 0;
   return built.seats.length;
 }
@@ -163,35 +292,14 @@ export function validateSingleCourseModeActivation({
     return { ok: false, message: "Single-Course Mode is OFF.", code: "MODE_OFF" };
   }
 
-  const rows = Array.isArray(rowConfigs) ? rowConfigs.length : 0;
-  if (rows <= 0) {
-    return {
-      ok: false,
-      message: "Single-Course Mode requires at least one configured row.",
-      code: "NO_ROWS",
-    };
+  const parsed = parseSingleCourseRowConfigs(rowConfigs);
+  if (!parsed.ok) {
+    return parsed;
   }
 
-  const layout = effectiveLayoutFromRowConfigs(rowConfigs);
-  if (!layout) {
-    return {
-      ok: false,
-      message:
-        "Single-Course Mode requires every row to use the same column configuration. " +
-        "Apply a uniform layout first.",
-      code: "NONUNIFORM_ROWS",
-    };
-  }
-
-  if (!isSingleCourseLayout(layout)) {
-    return {
-      ok: false,
-      message:
-        `Single-Course Mode requires effective layout [3, 2, 2, 3]. ` +
-        `Current applied layout is [${layout.join(", ")}].`,
-      code: "LAYOUT_MISMATCH",
-    };
-  }
+  const layout = parsed.layout;
+  const rows = parsed.totalRows;
+  const overflowRow = parsed.overflowRow;
 
   const blockedNorm = normalizeBlockedPositions(layout, blocked);
   if (!blockedNorm.ok) {
@@ -216,14 +324,30 @@ export function validateSingleCourseModeActivation({
     };
   }
 
-  const physicalCapacity = singleCoursePhysicalCapacity(layout, rows);
-  const blockedCount = singleCourseBlockedCount(layout, rows, blockedNorm.blocked);
-  const usableCapacity = singleCourseUsableCapacity(layout, rows, blockedNorm.blocked);
+  const physicalCapacity = singleCoursePhysicalCapacity(
+    layout,
+    rows,
+    overflowRow
+  );
+  const blockedCount = singleCourseBlockedCount(
+    layout,
+    rows,
+    blockedNorm.blocked,
+    overflowRow
+  );
+  const usableCapacity = singleCourseUsableCapacity(
+    layout,
+    rows,
+    blockedNorm.blocked,
+    overflowRow
+  );
 
   return {
     ok: true,
     layout: [...layout],
     rows,
+    overflowRow: overflowRow ? [...overflowRow] : null,
+    standardRows: parsed.standardRows,
     blocked: blockedNorm.blocked,
     courseKey: courses[0],
     physicalCapacity,
@@ -239,9 +363,12 @@ export function allocateSingleCourse(
   students,
   layout = SINGLE_COURSE_LAYOUT,
   rows,
-  blocked = SINGLE_COURSE_BLOCKED
+  blocked = SINGLE_COURSE_BLOCKED,
+  { overflowRow = null } = {}
 ) {
-  const built = buildSingleCourseUsableSeats(layout, rows, blocked);
+  const built = buildSingleCourseUsableSeats(layout, rows, blocked, {
+    overflowRow,
+  });
   if (!built.ok) {
     return {
       ok: false,
@@ -269,8 +396,17 @@ export function allocateSingleCourse(
     }
   }
 
-  const physicalCapacity = singleCoursePhysicalCapacity(layout, rows);
-  const blockedCount = singleCourseBlockedCount(layout, rows, built.blocked);
+  const physicalCapacity = singleCoursePhysicalCapacity(
+    layout,
+    rows,
+    overflowRow
+  );
+  const blockedCount = singleCourseBlockedCount(
+    layout,
+    rows,
+    built.blocked,
+    overflowRow
+  );
 
   return {
     ok: true,
@@ -284,6 +420,7 @@ export function allocateSingleCourse(
     physicalCapacity,
     layout: [...layout],
     rows: Number(rows) || 0,
+    overflowRow: isSingleCourseOverflowRow(overflowRow) ? [...overflowRow] : null,
     blocked: built.blocked,
   };
 }
@@ -342,6 +479,7 @@ export function allocateSingleCourseAcrossVenues(
     const venueLayout = Array.isArray(spec.layout) ? spec.layout : layout;
     const venueBlocked = Array.isArray(spec.blocked) ? spec.blocked : blocked;
     const rows = Number(spec.rows) || 0;
+    const overflowRow = spec.overflowRow || null;
     const remaining = list.slice(cursor);
 
     if (remaining.length === 0) {
@@ -355,10 +493,10 @@ export function allocateSingleCourseAcrossVenues(
         overflow: [],
         seatedCount: 0,
         overflowCount: 0,
-        capacity: singleCourseUsableCapacity(venueLayout, rows, venueBlocked),
-        emptyUsableSeats: singleCourseUsableCapacity(venueLayout, rows, venueBlocked),
-        blockedCount: singleCourseBlockedCount(venueLayout, rows, venueBlocked),
-        physicalCapacity: singleCoursePhysicalCapacity(venueLayout, rows),
+        capacity: singleCourseUsableCapacity(venueLayout, rows, venueBlocked, overflowRow),
+        emptyUsableSeats: singleCourseUsableCapacity(venueLayout, rows, venueBlocked, overflowRow),
+        blockedCount: singleCourseBlockedCount(venueLayout, rows, venueBlocked, overflowRow),
+        physicalCapacity: singleCoursePhysicalCapacity(venueLayout, rows, overflowRow),
         layout: [...venueLayout],
         rows,
         blocked: venueBlocked,
@@ -371,7 +509,8 @@ export function allocateSingleCourseAcrossVenues(
       remaining,
       venueLayout,
       rows,
-      venueBlocked
+      venueBlocked,
+      { overflowRow }
     );
     if (!allocation.ok) {
       return {
@@ -443,9 +582,12 @@ export function listRemainingUsableSeats(
   occupiedSeats,
   layout = SINGLE_COURSE_LAYOUT,
   rows,
-  blocked = SINGLE_COURSE_BLOCKED
+  blocked = SINGLE_COURSE_BLOCKED,
+  { overflowRow = null } = {}
 ) {
-  const built = buildSingleCourseUsableSeats(layout, rows, blocked);
+  const built = buildSingleCourseUsableSeats(layout, rows, blocked, {
+    overflowRow,
+  });
   if (!built.ok) {
     return { ok: false, message: built.message, seats: [], capacity: 0 };
   }
@@ -469,9 +611,12 @@ export function occupiedSeatsFromSingleCourseGrid(
   grid,
   layout = SINGLE_COURSE_LAYOUT,
   rows,
-  blocked = SINGLE_COURSE_BLOCKED
+  blocked = SINGLE_COURSE_BLOCKED,
+  { overflowRow = null } = {}
 ) {
-  const built = buildSingleCourseUsableSeats(layout, rows, blocked);
+  const built = buildSingleCourseUsableSeats(layout, rows, blocked, {
+    overflowRow,
+  });
   if (!built.ok) return [];
   const occupied = [];
   for (const seat of built.seats) {
@@ -495,13 +640,14 @@ export function continueSingleCourseIntoVenue(
   layout = SINGLE_COURSE_LAYOUT,
   rows,
   blocked = SINGLE_COURSE_BLOCKED,
-  { courseKey = null } = {}
+  { courseKey = null, overflowRow = null } = {}
 ) {
   const remainingInfo = listRemainingUsableSeats(
     occupiedSeats,
     layout,
     rows,
-    blocked
+    blocked,
+    { overflowRow }
   );
   if (!remainingInfo.ok) {
     return {
@@ -534,8 +680,17 @@ export function continueSingleCourseIntoVenue(
     }
   }
 
-  const physicalCapacity = singleCoursePhysicalCapacity(layout, rows);
-  const blockedCount = singleCourseBlockedCount(layout, rows, remainingInfo.blocked);
+  const physicalCapacity = singleCoursePhysicalCapacity(
+    layout,
+    rows,
+    overflowRow
+  );
+  const blockedCount = singleCourseBlockedCount(
+    layout,
+    rows,
+    remainingInfo.blocked,
+    overflowRow
+  );
   const totalSeatedCount = remainingInfo.occupiedCount + seated.length;
   const emptyUsableSeats = remainingInfo.capacity - totalSeatedCount;
 
@@ -553,6 +708,7 @@ export function continueSingleCourseIntoVenue(
     occupiedBefore: remainingInfo.occupiedCount,
     layout: [...layout],
     rows: Number(rows) || 0,
+    overflowRow: isSingleCourseOverflowRow(overflowRow) ? [...overflowRow] : null,
     blocked: remainingInfo.blocked,
     courseKey: courseKey || null,
     continuedIntoLeftover: remainingInfo.occupiedCount > 0,
@@ -619,6 +775,8 @@ export function allocateIndependentCourseGroupsInSingleCourseMode(
         ? spec.blocked
         : defaultBlocked;
       const rows = Number(spec.rows) || 0;
+      const state = id ? venueState.get(id) : null;
+      const overflowRow = spec.overflowRow || state?.overflowRow || null;
       const remaining = students.slice(cursor);
 
       if (remaining.length === 0) {
@@ -632,14 +790,15 @@ export function allocateIndependentCourseGroupsInSingleCourseMode(
           overflow: [],
           seatedCount: 0,
           overflowCount: 0,
-          capacity: singleCourseUsableCapacity(venueLayout, rows, venueBlocked),
+          capacity: singleCourseUsableCapacity(venueLayout, rows, venueBlocked, overflowRow),
           emptyUsableSeats: singleCourseUsableCapacity(
             venueLayout,
             rows,
-            venueBlocked
+            venueBlocked,
+            overflowRow
           ),
-          blockedCount: singleCourseBlockedCount(venueLayout, rows, venueBlocked),
-          physicalCapacity: singleCoursePhysicalCapacity(venueLayout, rows),
+          blockedCount: singleCourseBlockedCount(venueLayout, rows, venueBlocked, overflowRow),
+          physicalCapacity: singleCoursePhysicalCapacity(venueLayout, rows, overflowRow),
           layout: [...venueLayout],
           rows,
           blocked: venueBlocked,
@@ -648,7 +807,6 @@ export function allocateIndependentCourseGroupsInSingleCourseMode(
         continue;
       }
 
-      const state = id ? venueState.get(id) : null;
       const occupied = state ? state.seated.map((s) => s.seat) : [];
       let allocation;
 
@@ -657,7 +815,8 @@ export function allocateIndependentCourseGroupsInSingleCourseMode(
           remaining,
           venueLayout,
           rows,
-          venueBlocked
+          venueBlocked,
+          { overflowRow }
         );
         if (allocation.ok) {
           allocation = {
@@ -679,7 +838,7 @@ export function allocateIndependentCourseGroupsInSingleCourseMode(
           venueLayout,
           rows,
           venueBlocked,
-          { courseKey: group.key }
+          { courseKey: group.key, overflowRow }
         );
       }
 
@@ -730,6 +889,7 @@ export function allocateIndependentCourseGroupsInSingleCourseMode(
           layout: venueLayout,
           rows,
           blocked: venueBlocked,
+          overflowRow,
         });
       }
 
@@ -790,12 +950,16 @@ export function allocateIndependentCourseGroupsInSingleCourseMode(
  * Matches existing Allotment grid shape for save/export.
  */
 export function applySingleCourseAllocationToGrid(allocation, rowConfigs) {
+  const parsed = parseSingleCourseRowConfigs(rowConfigs);
   const rows = Array.isArray(rowConfigs) ? rowConfigs.length : allocation.rows || 0;
   const layout =
     allocation.layout ||
+    parsed.layout ||
     effectiveLayoutFromRowConfigs(rowConfigs) ||
     [...SINGLE_COURSE_LAYOUT];
   const blocked = allocation.blocked || SINGLE_COURSE_BLOCKED;
+  const overflowIndex =
+    parsed.ok && parsed.overflowRow != null ? parsed.standardRows : -1;
   const cols = layout.length;
 
   const grid = Array.from({ length: rows }, (_, r) =>
@@ -806,6 +970,7 @@ export function applySingleCourseAllocationToGrid(allocation, rowConfigs) {
   );
 
   for (let r = 0; r < rows; r++) {
+    if (r === overflowIndex) continue;
     for (let g = 0; g < layout.length; g++) {
       const seatsInGroup = Number(layout[g]) || 0;
       for (let p = 0; p < seatsInGroup; p++) {

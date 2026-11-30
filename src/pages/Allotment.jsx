@@ -82,6 +82,8 @@ import {
   orderVenueGridsForCourse,
   effectiveLayoutFromRowConfigs,
   isSingleCourseLayout,
+  isSingleCourseOverflowRow,
+  parseSingleCourseRowConfigs,
   singleCourseUsableCapacity,
   singleCoursePhysicalCapacity,
   singleCourseBlockedCount,
@@ -984,7 +986,20 @@ const Allotment = () => {
       const rowConfigs = base.rowConfigs.map((r) => [...r]);
       if (!rowConfigs[rowIdx]) return prev;
       rowConfigs[rowIdx] = [...rowConfigs[rowIdx]];
-      rowConfigs[rowIdx][colIdx] = seats;
+      const scOn = Boolean(singleCourseModeByVenue[id]);
+      const isOverflow =
+        scOn &&
+        rowIdx === rowConfigs.length - 1 &&
+        isSingleCourseOverflowRow(rowConfigs[rowIdx]);
+      if (isOverflow) {
+        if (colIdx === 0) {
+          rowConfigs[rowIdx][0] = seats === 3 ? 3 : 2;
+        } else {
+          rowConfigs[rowIdx][colIdx] = 0;
+        }
+      } else {
+        rowConfigs[rowIdx][colIdx] = seats;
+      }
       return {
         ...prev,
         [id]: { benchesRow: rowConfigs.length, rowConfigs },
@@ -997,6 +1012,30 @@ const Allotment = () => {
     const id = String(venue.uuid);
     setBenchConfigDrafts((prev) => {
       const base = layoutFromVenueState(venue, prev, benchConfigOverrides);
+      if (singleCourseModeByVenue[id]) {
+        const parsed = parseSingleCourseRowConfigs(base.rowConfigs);
+        if (parsed.ok && parsed.overflowRow) {
+          const msg =
+            "Only one overflow row is allowed ([2, 0, 0, 0] or [3, 0, 0, 0]) as the last row.";
+          setBenchConfigError(`${venue.name}: ${msg}`);
+          toast.error(msg, "Cannot add row");
+          return prev;
+        }
+        const cols = base.rowConfigs[0]?.length || SINGLE_COURSE_LAYOUT.length;
+        if (cols !== SINGLE_COURSE_LAYOUT.length) {
+          const msg = `Overflow row requires ${SINGLE_COURSE_LAYOUT.length} columns matching [3, 2, 2, 3].`;
+          setBenchConfigError(`${venue.name}: ${msg}`);
+          toast.error(msg, "Cannot add row");
+          return prev;
+        }
+        const rowConfigs = base.rowConfigs.map((r) => [...r]);
+        rowConfigs.push([2, 0, 0, 0]);
+        setBenchConfigError("");
+        return {
+          ...prev,
+          [id]: { benchesRow: rowConfigs.length, rowConfigs },
+        };
+      }
       const result = addRowToLayout(base);
       if (!result.ok) {
         setBenchConfigError(`${venue.name}: ${result.message}`);
@@ -1013,9 +1052,15 @@ const Allotment = () => {
 
   const handleRemoveRow = (venue) => {
     const id = String(venue.uuid);
+    const minRows = Math.max(
+      1,
+      (venue.defaultRowConfigs || defaultRowConfigsForVenue(venue)).length
+    );
     setBenchConfigDrafts((prev) => {
       const base = layoutFromVenueState(venue, prev, benchConfigOverrides);
-      const result = removeRowFromLayout(base, { minRows: 1 });
+      const result = removeRowFromLayout(base, {
+        minRows: singleCourseModeByVenue[id] ? minRows : 1,
+      });
       if (!result.ok) {
         setBenchConfigError(`${venue.name}: ${result.message}`);
         toast.error(result.message, "Cannot remove row");
@@ -1037,6 +1082,14 @@ const Allotment = () => {
       setBenchConfigError(`${venue.name}: ${result.message}`);
       toast.error(result.message, "Invalid layout configuration");
       return;
+    }
+    if (singleCourseModeByVenue[id]) {
+      const scLayout = parseSingleCourseRowConfigs(result.rowConfigs);
+      if (!scLayout.ok) {
+        setBenchConfigError(`${venue.name}: ${scLayout.message}`);
+        toast.error(scLayout.message, "Invalid Single-Course layout");
+        return;
+      }
     }
     const layout = {
       benchesRow: result.benchesRow,
@@ -1248,6 +1301,23 @@ const Allotment = () => {
       if (!check.ok) {
         setIsGenerating(false);
         return setError(`${v.name}: ${check.message}`);
+      }
+    }
+
+    for (const v of venuesToUse) {
+      const id = String(v.uuid);
+      const draft = benchConfigDrafts[id];
+      if (!draft?.rowConfigs?.length) continue;
+      const defaultLayout = {
+        benchesRow: (v.defaultRowConfigs || defaultRowConfigsForVenue(v)).length,
+        rowConfigs: v.defaultRowConfigs || defaultRowConfigsForVenue(v),
+      };
+      const applied = benchConfigOverrides[id] || defaultLayout;
+      if (!layoutsEqual(draft, applied)) {
+        setIsGenerating(false);
+        return setError(
+          `${v.name}: Apply Configuration before Generate Seating. Unsaved draft will not be used.`
+        );
       }
     }
 
@@ -1551,12 +1621,11 @@ const Allotment = () => {
     for (const venue of venuesToUse) {
       if (!venue.singleCourseMode) continue;
       const rowConfigs = venue.rowConfigs || defaultRowConfigsForVenue(venue);
-      const layout = effectiveLayoutFromRowConfigs(rowConfigs);
-      if (!layout || !isSingleCourseLayout(layout)) {
+      const parsed = parseSingleCourseRowConfigs(rowConfigs);
+      if (!parsed.ok) {
         setIsGenerating(false);
         return setError(
-          `❌ ${venue.name} (Single-Course Mode): requires effective layout [3, 2, 2, 3]. ` +
-            `Current applied layout is [${(layout || []).join(", ") || "unset"}].`
+          `❌ ${venue.name} (Single-Course Mode): ${parsed.message}`
         );
       }
     }
@@ -1815,7 +1884,8 @@ const Allotment = () => {
             venueData.grid,
             scCheck.layout,
             scCheck.rows,
-            scCheck.blocked
+            scCheck.blocked,
+            { overflowRow: scCheck.overflowRow }
           );
 
           let venueResult;
@@ -1824,7 +1894,8 @@ const Allotment = () => {
               remaining,
               scCheck.layout,
               scCheck.rows,
-              scCheck.blocked
+              scCheck.blocked,
+              { overflowRow: scCheck.overflowRow }
             );
             if (venueResult.ok) {
               venueResult = {
@@ -1845,7 +1916,7 @@ const Allotment = () => {
               scCheck.layout,
               scCheck.rows,
               scCheck.blocked,
-              { courseKey: key }
+              { courseKey: key, overflowRow: scCheck.overflowRow }
             );
           }
 
@@ -2235,10 +2306,17 @@ const Allotment = () => {
         previewFacultyName = "Assign in preview";
       }
 
-      const layout = effectiveLayoutFromRowConfigs(rowConfigs);
+      const scParsed = singleCourseMode
+        ? parseSingleCourseRowConfigs(rowConfigs)
+        : null;
       const scUsable =
-        singleCourseMode && isSingleCourseLayout(layout)
-          ? singleCourseUsableCapacity(layout, rowConfigs.length, SINGLE_COURSE_BLOCKED)
+        scParsed?.ok
+          ? singleCourseUsableCapacity(
+              scParsed.layout,
+              scParsed.totalRows,
+              SINGLE_COURSE_BLOCKED,
+              scParsed.overflowRow
+            )
           : null;
 
       // Snapshot effective layout onto the venue object so save-plan / exports
@@ -3422,8 +3500,17 @@ const Allotment = () => {
                           ? benchConfigOverrides[id]
                           : defaultLayout;
                         const isDirty = !layoutsEqual(draft, applied);
-                        const canAddRow = draftRows.length < MAX_TEMPORARY_ROWS;
-                        const canRemoveRow = draftRows.length > 1;
+                        const scOn = Boolean(singleCourseModeByVenue[id]);
+                        const scDraftParsed = scOn
+                          ? parseSingleCourseRowConfigs(draftRows)
+                          : null;
+                        const canAddRow =
+                          draftRows.length < MAX_TEMPORARY_ROWS &&
+                          !(scOn && scDraftParsed?.ok && scDraftParsed.overflowRow);
+                        const canRemoveRow = scOn
+                          ? draftRows.length >
+                            (defaultRows.length || 1)
+                          : draftRows.length > 1;
                         return (
                           <div
                             key={id}
@@ -3465,38 +3552,43 @@ const Allotment = () => {
                                   Special seating: {SINGLE_COURSE_LAYOUT.join(",")} · Single
                                   course only
                                   {(() => {
-                                    const appliedLayout =
-                                      effectiveLayoutFromRowConfigs(
-                                        applied?.rowConfigs || draftRows
-                                      );
-                                    if (!isSingleCourseLayout(appliedLayout)) {
+                                    const appliedRows =
+                                      applied?.rowConfigs || draftRows;
+                                    const parsed =
+                                      parseSingleCourseRowConfigs(appliedRows);
+                                    if (!parsed.ok) {
                                       return (
                                         <span className="text-amber-800">
                                           {" "}
-                                          · Apply layout [3, 2, 2, 3] before generate
+                                          · {parsed.message}
                                         </span>
                                       );
                                     }
-                                    const rows = (applied?.rowConfigs || draftRows).length;
                                     const usable = singleCourseUsableCapacity(
-                                      appliedLayout,
-                                      rows,
-                                      SINGLE_COURSE_BLOCKED
+                                      parsed.layout,
+                                      parsed.totalRows,
+                                      SINGLE_COURSE_BLOCKED,
+                                      parsed.overflowRow
                                     );
                                     const physical = singleCoursePhysicalCapacity(
-                                      appliedLayout,
-                                      rows
+                                      parsed.layout,
+                                      parsed.totalRows,
+                                      parsed.overflowRow
                                     );
                                     const blocked = singleCourseBlockedCount(
-                                      appliedLayout,
-                                      rows,
-                                      SINGLE_COURSE_BLOCKED
+                                      parsed.layout,
+                                      parsed.totalRows,
+                                      SINGLE_COURSE_BLOCKED,
+                                      parsed.overflowRow
                                     );
                                     return (
                                       <span>
                                         {" "}
                                         · Usable {usable} / physical {physical} (blocked{" "}
                                         {blocked})
+                                        {parsed.overflowRow
+                                          ? ` · overflow [${parsed.overflowRow.join(", ")}]`
+                                          : ""}
                                       </span>
                                     );
                                   })()}
@@ -3735,7 +3827,12 @@ const Allotment = () => {
                             </div>
 
                             <div className="space-y-2">
-                              {draftRows.map((rowSeats, rowIdx) => (
+                              {draftRows.map((rowSeats, rowIdx) => {
+                                const overflowLast =
+                                  scOn &&
+                                  rowIdx === draftRows.length - 1 &&
+                                  isSingleCourseOverflowRow(rowSeats);
+                                return (
                                 <div
                                   key={`row-${rowIdx}`}
                                   className="flex flex-wrap items-center gap-2"
@@ -3751,9 +3848,13 @@ const Allotment = () => {
                                       >
                                         <span className="text-[10px] font-medium text-gray-500">
                                           Col {String.fromCharCode(65 + colIdx)}
+                                          {overflowLast && colIdx === 0
+                                            ? " (overflow)"
+                                            : ""}
                                         </span>
                                         <select
                                           value={seats}
+                                          disabled={overflowLast && colIdx > 0}
                                           onChange={(e) =>
                                             handleBenchDraftChange(
                                               v,
@@ -3763,9 +3864,14 @@ const Allotment = () => {
                                             )
                                           }
                                           onFocus={() => ensureBenchDraft(v)}
-                                          className="h-8 min-w-[3rem] rounded border border-gray-200 bg-white px-1.5 text-xs focus:ring-2 focus:ring-blue-500 outline-none"
+                                          className="h-8 min-w-[3rem] rounded border border-gray-200 bg-white px-1.5 text-xs focus:ring-2 focus:ring-blue-500 outline-none disabled:bg-gray-100 disabled:text-gray-500"
                                         >
-                                          {SEATS_PER_BENCH_OPTIONS.map((n) => (
+                                          {(overflowLast
+                                            ? colIdx === 0
+                                              ? [2, 3]
+                                              : [0]
+                                            : SEATS_PER_BENCH_OPTIONS
+                                          ).map((n) => (
                                             <option key={n} value={n}>
                                               {n}
                                             </option>
@@ -3775,7 +3881,8 @@ const Allotment = () => {
                                     ))}
                                   </div>
                                 </div>
-                              ))}
+                                );
+                              })}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2 justify-between">
