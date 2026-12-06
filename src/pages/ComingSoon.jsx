@@ -1,10 +1,14 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   AcademicCapIcon,
   BuildingOffice2Icon,
   ClockIcon,
+  Bars3Icon,
+  XMarkIcon,
+  QuestionMarkCircleIcon,
 } from "@heroicons/react/24/outline";
+import { fetchCurrentUser, logout } from "../lib/api";
 
 const DOME_BG = "https://admissions.kct.ac.in/images/dome-new.png";
 
@@ -81,6 +85,145 @@ export function FacultyComingSoon() {
           description="The Faculty Attendance login portal is temporarily unavailable."
         />
       </main>
+    </div>
+  );
+}
+
+export function FacultyDashboardComingSoon() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [sessionUser, setSessionUser] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem("user") || "null") || {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchCurrentUser().then((user) => {
+      if (!cancelled && user) setSessionUser(user);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const displayName = sessionUser.name || sessionUser.username || sessionUser.email?.split("@")[0] || "Faculty";
+  const displayEmail = sessionUser.email || "";
+  const displayDept = sessionUser.department || "Faculty";
+
+  const handleLogout = () => {
+    logout("/attendance/login");
+  };
+
+  const initials = displayName
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col font-[Inter,system-ui,sans-serif]">
+      <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            className="sm:hidden p-2 -ml-1 rounded-lg text-[#0B1F4B] hover:bg-slate-100"
+            onClick={() => setMenuOpen((value) => !value)}
+            aria-label="Menu"
+          >
+            {menuOpen ? <XMarkIcon className="h-6 w-6" /> : <Bars3Icon className="h-6 w-6" />}
+          </button>
+
+          <p className="font-bold text-[#0B1F4B] text-sm sm:text-base tracking-tight flex-1 sm:flex-none text-center sm:text-left">
+            Faculty Attendance Portal
+          </p>
+
+          <div className="hidden sm:flex items-center gap-3">
+            <div className="text-right">
+              <p className="text-sm font-semibold text-slate-800 leading-tight">{displayName}</p>
+              {displayEmail && (
+                <p className="text-xs text-slate-500 leading-tight">{displayEmail}</p>
+              )}
+            </div>
+            <div
+              className="h-10 w-10 rounded-full bg-[#0B1F4B] text-white flex items-center justify-center text-sm font-bold shrink-0"
+              title={displayName}
+            >
+              {initials || "F"}
+            </div>
+            <button
+              type="button"
+              className="p-2 rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              aria-label="Help"
+              title="Help"
+            >
+              <QuestionMarkCircleIcon className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="text-xs font-bold tracking-wide text-red-600 hover:text-red-700 px-2"
+            >
+              LOGOUT
+            </button>
+          </div>
+
+          <div className="sm:hidden h-9 w-9 rounded-full bg-[#0B1F4B] text-white flex items-center justify-center text-xs font-bold shrink-0">
+            {initials || "F"}
+          </div>
+        </div>
+
+        {menuOpen && (
+          <div className="sm:hidden border-t border-slate-100 bg-white px-4 py-3 space-y-3 shadow-sm">
+            <div>
+              <p className="text-sm font-semibold text-slate-800">{displayName}</p>
+              {displayEmail && <p className="text-xs text-slate-500">{displayEmail}</p>}
+              <p className="text-xs text-slate-400 mt-0.5">{displayDept}</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full text-left text-sm font-bold text-red-600 py-2"
+            >
+              Logout
+            </button>
+          </div>
+        )}
+      </header>
+
+      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-5 sm:py-8">
+        <section className="min-h-[430px] sm:min-h-[520px] flex items-center justify-center">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white px-6 py-12 sm:px-10 sm:py-14 text-center shadow-sm">
+            <div className="mx-auto w-16 h-16 rounded-full bg-blue-50 flex items-center justify-center mb-5">
+              <ClockIcon className="w-8 h-8 text-blue-600" />
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#0B1F4B]">
+              Faculty Dashboard – Coming Soon
+            </h1>
+            <p className="mt-3 text-sm sm:text-base text-slate-500 max-w-md mx-auto">
+              The Faculty Dashboard is temporarily unavailable while we prepare the next update.
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <footer className="mt-auto bg-[#0B1F4B] text-white">
+        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+          <p className="font-bold tracking-wide">KCT</p>
+          <p className="text-center text-white/80">
+            © {new Date().getFullYear()} Kumaraguru College of Technology. All Rights Reserved.
+          </p>
+          <div className="hidden sm:flex gap-4 text-white/70 font-semibold tracking-wide uppercase">
+            <span>Privacy Policy</span>
+            <span>Terms of Service</span>
+            <span>IT Support</span>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

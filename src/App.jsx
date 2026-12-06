@@ -28,8 +28,6 @@ import Timetable from './pages/Timetable'; // ✅ NEW
 import CompletedTimetable from './pages/CompletedTimetable';
 import { StudentAttendance } from './Components/StudentAttendance';
 import IneligibleStudentsView from './pages/IneligibleStudentsView';
-import FacultyLogin from './pages/FacultyLogin';
-import FacultyDashboard from './pages/FacultyDashboard';
 import FacultyAttendance from './pages/FacultyAttendance';
 import AttendanceReports from './pages/AttendanceReports';
 import ActiveAttendance from './pages/ActiveAttendance';
@@ -48,7 +46,7 @@ import MentorDashboard from './pages/mentor-portal/MentorDashboard';
 import MentorStudents from './pages/mentor-portal/MentorStudents';
 import MentorPlaceholder from './pages/mentor-portal/MentorPlaceholder';
 import MentorChangePassword from './pages/mentor-portal/MentorChangePassword';
-import ComingSoonCard, { FacultyComingSoon } from './pages/ComingSoon';
+import { FacultyComingSoon, FacultyDashboardComingSoon } from './pages/ComingSoon';
 
 /* ===============================
     AUTH GUARD COMPONENT
@@ -135,14 +133,7 @@ function App() {
       {/* FACULTY ATTENDANCE PORTAL */}
       <Route
         path="/faculty/dashboard"
-        element={
-          <Layout>
-            <ComingSoonCard
-              title="Coming Soon"
-              description="The Faculty Dashboard is temporarily unavailable."
-            />
-          </Layout>
-        }
+        element={<FacultyDashboardComingSoon />}
       />
 
       <Route
