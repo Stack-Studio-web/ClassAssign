@@ -48,6 +48,7 @@ import MentorDashboard from './pages/mentor-portal/MentorDashboard';
 import MentorStudents from './pages/mentor-portal/MentorStudents';
 import MentorPlaceholder from './pages/mentor-portal/MentorPlaceholder';
 import MentorChangePassword from './pages/mentor-portal/MentorChangePassword';
+import ComingSoonCard, { FacultyComingSoon } from './pages/ComingSoon';
 
 /* ===============================
     AUTH GUARD COMPONENT
@@ -109,7 +110,7 @@ function App() {
       <Route path="/login" element={<Landing />} />
       <Route path="/QPAK" element={<QpakPublic />} />
       <Route path="/qpak" element={<QpakPublic />} />
-      <Route path="/attendance/login" element={<FacultyLogin />} />
+      <Route path="/attendance/login" element={<FacultyComingSoon />} />
       <Route path="/mentor-portal/login" element={<MentorLogin />} />
       <Route path="/mentor-portal/access-denied" element={<MentorAccessDenied />} />
       <Route
@@ -135,9 +136,12 @@ function App() {
       <Route
         path="/faculty/dashboard"
         element={
-          <AuthGuard allowedRoles={['faculty']}>
-            <FacultyDashboard />
-          </AuthGuard>
+          <Layout>
+            <ComingSoonCard
+              title="Coming Soon"
+              description="The Faculty Dashboard is temporarily unavailable."
+            />
+          </Layout>
         }
       />
 
