@@ -16,14 +16,27 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import * as WebBrowser from "expo-web-browser";
 import { useAuth } from "../context/AuthContext";
-import { fetchMicrosoftAuthUrl, getMicrosoftRedirectUri } from "../services/authService";
+import {
+  fetchMicrosoftAuthUrl,
+  getMicrosoftRedirectUri,
+  getMicrosoftCallbackErrorMessage,
+  parseMicrosoftCallbackUrl,
+} from "../services/authService";
 import { ApiError } from "../api/errors";
 import { useTheme } from "../context/ThemeContext";
 
 WebBrowser.maybeCompleteAuthSession();
 
 const LoginScreen = () => {
-  const { login, loginWithMicrosoft, sessionExpired, clearSessionExpired } = useAuth();
+  const {
+    login,
+    loginWithMicrosoft,
+    sessionExpired,
+    clearSessionExpired,
+    microsoftLoginError,
+    reportMicrosoftLoginError,
+    clearMicrosoftLoginError,
+  } = useAuth();
   const { colors } = useTheme();
 
   const [email, setEmail] = useState("");
@@ -43,6 +56,7 @@ const LoginScreen = () => {
 
   const handleLogin = async () => {
     setError("");
+    clearMicrosoftLoginError();
     if (!email.trim()) {
       setError("Please enter your KCT email.");
       return;
@@ -73,18 +87,26 @@ const LoginScreen = () => {
     if (msLoading) return;
     setMsLoading(true);
     setError("");
+    clearMicrosoftLoginError();
     try {
       const authUrl = await fetchMicrosoftAuthUrl();
       const redirectUri = getMicrosoftRedirectUri();
       const result = await WebBrowser.openAuthSessionAsync(authUrl, redirectUri);
       if (result.type === "success" && result.url) {
-        const matchToken = result.url.match(/[?&]token=([^&]+)/);
-        const matchError = result.url.match(/[?&]error=([^&]+)/);
-        if (matchError) {
-          setError(decodeURIComponent(matchError[1]));
-        } else if (matchToken) {
-          await loginWithMicrosoft(decodeURIComponent(matchToken[1]));
+        const callback = parseMicrosoftCallbackUrl(result.url);
+        if (!callback) {
+          setError("Microsoft sign-in returned an invalid response.");
+        } else if (callback.error) {
+          const message = getMicrosoftCallbackErrorMessage(callback.error);
+          setError(message);
+          reportMicrosoftLoginError(message);
+        } else if (callback.code) {
+          await loginWithMicrosoft(callback.code);
+        } else {
+          setError("Microsoft sign-in returned an invalid response.");
         }
+      } else if (result.type !== "cancel" && result.type !== "dismiss") {
+        setError("Unable to open Microsoft sign-in. Please try again.");
       }
     } catch (err) {
       setError(err.message || "Microsoft login unavailable.");
@@ -113,10 +135,10 @@ const LoginScreen = () => {
           <Text style={[styles.title, { color: colors.text }]}>Hallora</Text>
           <Text style={styles.subtitle}>Faculty Attendance</Text>
 
-          {error ? (
+          {error || microsoftLoginError ? (
             <View style={styles.errorBox} accessibilityRole="alert">
               <Ionicons name="alert-circle-outline" size={16} color="#DC2626" />
-              <Text style={styles.errorText}>{error}</Text>
+              <Text style={styles.errorText}>{error || microsoftLoginError}</Text>
             </View>
           ) : null}
 

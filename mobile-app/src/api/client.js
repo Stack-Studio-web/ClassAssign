@@ -20,6 +20,13 @@ function dedupeKey(config) {
   return `${config.method}:${config.baseURL}${config.url}:${JSON.stringify(config.params || {})}`;
 }
 
+function normalizeApiUrl(url) {
+  if (typeof url !== "string" || !/\/api$/i.test(BASE_URL.replace(/\/+$/, ""))) {
+    return url;
+  }
+  return url.replace(/^\/?api(?=\/|[?#]|$)/i, "") || "/";
+}
+
 const api = axios.create({
   baseURL: BASE_URL,
   timeout: API_TIMEOUT_MS,
@@ -32,7 +39,7 @@ const api = axios.create({
 api.interceptors.request.use(
   async (config) => {
     const token = await SecureStore.getItemAsync(STORAGE_KEYS.TOKEN);
-    if (token) {
+    if (token && !config.headers.Authorization) {
       config.headers.Authorization = `Bearer ${token}`;
     }
     if (!config.headers["X-Client-Type"]) {
@@ -73,16 +80,17 @@ async function executeWithRetry(requestFn, { retries = API_RETRY_ATTEMPTS } = {}
 }
 
 export async function apiRequest(config) {
-  const method = (config.method || "get").toLowerCase();
-  const signal = config.signal;
+  const requestConfig = { ...config, url: normalizeApiUrl(config.url) };
+  const method = (requestConfig.method || "get").toLowerCase();
+  const signal = requestConfig.signal;
 
   const run = () =>
-    executeWithRetry(() => api.request({ ...config, method }), {
-      retries: config.retries,
+    executeWithRetry(() => api.request({ ...requestConfig, method }), {
+      retries: requestConfig.retries,
     });
 
-  if (method === "get" && !config.skipDedupe && !signal) {
-    const key = dedupeKey({ ...config, method, baseURL: BASE_URL });
+  if (method === "get" && !requestConfig.skipDedupe && !signal) {
+    const key = dedupeKey({ ...requestConfig, method, baseURL: BASE_URL });
     if (pendingGetRequests.has(key)) {
       return pendingGetRequests.get(key);
     }

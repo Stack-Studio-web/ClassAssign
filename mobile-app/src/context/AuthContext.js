@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import * as SplashScreen from "expo-splash-screen";
@@ -27,6 +28,8 @@ export function AuthProvider({ children }) {
   const [mustChangePassword, setMustChangePassword] = useState(false);
   const [loading, setLoading] = useState(true);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [microsoftLoginError, setMicrosoftLoginError] = useState("");
+  const microsoftLoginRequests = useRef(new Map());
 
   const clearAuth = useCallback(() => {
     setToken(null);
@@ -81,13 +84,50 @@ export function AuthProvider({ children }) {
     return data;
   }, []);
 
-  const loginWithMicrosoft = useCallback(async (msToken) => {
+  const loginWithMicrosoft = useCallback((authorizationCode) => {
+    setMicrosoftLoginError("");
+    if (typeof authorizationCode !== "string" || !authorizationCode) {
+      const error = new Error("Microsoft authorization code is missing.");
+      setMicrosoftLoginError(error.message);
+      return Promise.reject(error);
+    }
+
+    const existingRequest = microsoftLoginRequests.current.get(authorizationCode);
+    if (existingRequest) return existingRequest;
+
     setSessionExpired(false);
-    const userData = await handleMicrosoftCallback(msToken);
-    setToken(msToken);
-    setUser(userData);
-    setMustChangePassword(!!userData.mustChangePassword);
-    return userData;
+    const request = (async () => {
+      const { token: sessionToken, user: userData } =
+        await handleMicrosoftCallback(authorizationCode);
+      setToken(sessionToken);
+      setUser(userData);
+      setMustChangePassword(!!userData.mustChangePassword);
+      return userData;
+    })();
+    microsoftLoginRequests.current.set(authorizationCode, request);
+    request.then(
+      () => {
+        while (microsoftLoginRequests.current.size > 5) {
+          const oldestCode = microsoftLoginRequests.current.keys().next().value;
+          microsoftLoginRequests.current.delete(oldestCode);
+        }
+      },
+      (error) => {
+        microsoftLoginRequests.current.delete(authorizationCode);
+        setMicrosoftLoginError(
+          error?.message || "Microsoft login failed. Please try again."
+        );
+      }
+    );
+    return request;
+  }, []);
+
+  const reportMicrosoftLoginError = useCallback((message) => {
+    setMicrosoftLoginError(message || "Microsoft sign-in failed. Please try again.");
+  }, []);
+
+  const clearMicrosoftLoginError = useCallback(() => {
+    setMicrosoftLoginError("");
   }, []);
 
   const changePassword = useCallback(async (currentPassword, newPassword) => {
@@ -106,8 +146,11 @@ export function AuthProvider({ children }) {
       loading,
       mustChangePassword,
       sessionExpired,
+      microsoftLoginError,
       login,
       loginWithMicrosoft,
+      reportMicrosoftLoginError,
+      clearMicrosoftLoginError,
       logout,
       changePassword,
       clearSessionExpired: () => setSessionExpired(false),
@@ -118,8 +161,11 @@ export function AuthProvider({ children }) {
       loading,
       mustChangePassword,
       sessionExpired,
+      microsoftLoginError,
       login,
       loginWithMicrosoft,
+      reportMicrosoftLoginError,
+      clearMicrosoftLoginError,
       logout,
       changePassword,
     ]

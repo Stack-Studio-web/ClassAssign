@@ -2,13 +2,20 @@
  * Redis-backed session store (replaces in-memory Map).
  * Session TTL: SESSION_TTL_SECONDS (default 24h).
  */
+const crypto = require("crypto");
 const Redis = require("ioredis");
 
 const SESSION_PREFIX = "sess:";
 const AVATAR_PREFIX = "avatar:";
 const OAUTH_STATE_PREFIX = "oauth:state:";
+const MOBILE_AUTH_CODE_PREFIX = "mobile:auth:code:";
 const SESSION_TTL_SECONDS = Number(process.env.SESSION_TTL_SECONDS) || 24 * 60 * 60;
 const OAUTH_STATE_TTL_SECONDS = 600;
+const MOBILE_AUTH_CODE_TTL_SECONDS = 60;
+const CONSUME_MOBILE_AUTH_CODE_SCRIPT =
+  "local token = redis.call('GET', KEYS[1]); " +
+  "if token then redis.call('DEL', KEYS[1]); end; " +
+  "return token";
 
 let redisClient = null;
 
@@ -55,6 +62,11 @@ function sessionKey(token) {
 
 function avatarKey(token) {
   return `${AVATAR_PREFIX}${token}`;
+}
+
+function mobileAuthorizationCodeKey(code) {
+  const digest = crypto.createHash("sha256").update(code).digest("hex");
+  return `${MOBILE_AUTH_CODE_PREFIX}${digest}`;
 }
 
 const SessionStore = {
@@ -127,6 +139,32 @@ const SessionStore = {
     } catch {
       return null;
     }
+  },
+
+  async setMobileAuthorizationCode(code, token) {
+    if (typeof code !== "string" || typeof token !== "string" || !code || !token) {
+      throw new TypeError("Mobile authorization code and session are required");
+    }
+    const result = await getRedis().set(
+      mobileAuthorizationCodeKey(code),
+      token,
+      "EX",
+      MOBILE_AUTH_CODE_TTL_SECONDS,
+      "NX"
+    );
+    if (result !== "OK") {
+      throw new Error("Could not store mobile authorization code");
+    }
+  },
+
+  async consumeMobileAuthorizationCode(code) {
+    if (typeof code !== "string" || !code) return null;
+    const token = await getRedis().eval(
+      CONSUME_MOBILE_AUTH_CODE_SCRIPT,
+      1,
+      mobileAuthorizationCodeKey(code)
+    );
+    return typeof token === "string" ? token : null;
   },
 
   async setOAuthState(state, payload = { platform: "web" }) {

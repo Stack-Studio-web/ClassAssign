@@ -5,7 +5,10 @@ const crypto = require("crypto");
 const User = require("../models/User");
 const Mentor = require("../models/Mentor");
 const SessionStore = require("../utils/sessionStore");
-const { createSession } = require("../utils/authHelpers");
+const {
+  createSession,
+  generateMobileAuthorizationCode,
+} = require("../utils/authHelpers");
 const { URLSearchParams } = require("url");
 const { oauthStartLimiter } = require("../middleware/rateLimiters");
 const { fetchMicrosoftProfilePhoto } = require("../utils/microsoftProfilePhoto");
@@ -351,18 +354,82 @@ router.get("/mobile-callback", async (req, res) => {
   try {
     const { state } = req.query;
     const stateData = state ? await SessionStore.consumeOAuthState(state) : null;
+
+    if (!stateData || stateData.platform !== "mobile") {
+      return res.redirect(mobileDeepLink({ error: "invalid_state" }));
+    }
+    if (req.query.error) {
+      const error =
+        req.query.error === "access_denied" ? "cancelled" : "authentication_failed";
+      return res.redirect(mobileDeepLink({ error }));
+    }
+
     const result = await completeMicrosoftAuth(req, res, MOBILE_REDIRECT_URI, stateData);
     if (result.error) {
       return res.redirect(mobileDeepLink({ error: result.error }));
     }
-    return res.redirect(mobileDeepLink({ token: result.token }));
+
+    const authorizationCode = generateMobileAuthorizationCode();
+    try {
+      await SessionStore.setMobileAuthorizationCode(authorizationCode, result.token);
+    } catch (error) {
+      await SessionStore.delete(result.token);
+      throw error;
+    }
+    return res.redirect(mobileDeepLink({ code: authorizationCode }));
   } catch (err) {
-    console.error("Microsoft mobile SSO error:", err.message);
+    console.error("Microsoft mobile SSO error");
     return res.redirect(
       mobileDeepLink({
-        error: "Authentication failed. Please try again.",
+        error: "authentication_failed",
       })
     );
+  }
+});
+
+router.post("/exchange", async (req, res) => {
+  const { code } = req.body || {};
+  if (typeof code !== "string" || !/^[a-f0-9]{64}$/i.test(code)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid Microsoft authorization code.",
+    });
+  }
+
+  try {
+    const token = await SessionStore.consumeMobileAuthorizationCode(code);
+    if (!token) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "This Microsoft sign-in code is invalid, expired, or already used. Please sign in again.",
+      });
+    }
+
+    const session = await SessionStore.get(token);
+    if (!session) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "This Microsoft sign-in code is invalid, expired, or already used. Please sign in again.",
+      });
+    }
+
+    if (session.role !== "faculty") {
+      await SessionStore.delete(token);
+      return res.status(403).json({
+        success: false,
+        message: "Hallora Mobile is for faculty attendance only.",
+      });
+    }
+
+    return res.status(200).json({ success: true, token });
+  } catch {
+    console.error("Microsoft authorization-code exchange failed");
+    return res.status(500).json({
+      success: false,
+      message: "Authentication failed. Please try again.",
+    });
   }
 });
 

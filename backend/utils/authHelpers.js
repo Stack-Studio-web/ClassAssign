@@ -11,6 +11,10 @@ function generateToken() {
   return crypto.randomBytes(32).toString("hex");
 }
 
+function generateMobileAuthorizationCode() {
+  return crypto.randomBytes(32).toString("hex");
+}
+
 async function createSession(res, req, sessionData) {
   const token = generateToken();
   const session = {
@@ -46,6 +50,7 @@ function attachAuthResponse(res, req, token, body) {
 
 module.exports = {
   generateToken,
+  generateMobileAuthorizationCode,
   createSession,
   destroySession,
   getSessionFromRequest,

@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Linking from "expo-linking";
 import { apiRequest } from "../api/client";
 import { ApiError, assertObject } from "../api/errors";
 import { BASE_URL } from "../config";
@@ -173,8 +174,64 @@ export function getMicrosoftRedirectUri() {
   return `${APP_SCHEME}://auth`;
 }
 
-export async function handleMicrosoftCallback(token) {
-  await SecureStore.setItemAsync(STORAGE_KEYS.TOKEN, token);
+export function parseMicrosoftCallbackUrl(url) {
+  if (typeof url !== "string" || !url) return null;
+  let parsed;
+  try {
+    parsed = Linking.parse(url);
+  } catch {
+    return null;
+  }
+  if (parsed.scheme !== APP_SCHEME || parsed.hostname !== "auth") return null;
+
+  const query = parsed.queryParams || {};
+  return {
+    code: typeof query.code === "string" ? query.code : null,
+    error: typeof query.error === "string" ? query.error : null,
+  };
+}
+
+export function getMicrosoftCallbackErrorMessage(error) {
+  switch (error) {
+    case "cancelled":
+    case "access_denied":
+      return "Microsoft sign-in was cancelled.";
+    case "invalid_state":
+      return "Microsoft sign-in expired. Please try again.";
+    case "authentication_failed":
+      return "Microsoft authentication failed. Please try again.";
+    case "Hallora Mobile is for faculty attendance only.":
+      return error;
+    case "Your email is not registered in the system. Please contact the administrator.":
+      return error;
+    default:
+      return "Microsoft sign-in failed. Please try again.";
+  }
+}
+
+export async function exchangeMicrosoftAuthorizationCode(code) {
+  if (typeof code !== "string" || !code) {
+    throw new ApiError("Microsoft authorization code is missing.", {
+      code: "INVALID_AUTHORIZATION_CODE",
+    });
+  }
+
+  const { data } = await apiRequest({
+    method: "post",
+    url: "/api/auth/microsoft/exchange",
+    data: { code },
+    skipDedupe: true,
+    retries: 0,
+  });
+  assertObject(data, "Microsoft authorization-code exchange");
+  if (typeof data.token !== "string" || !data.token) {
+    throw new ApiError("Microsoft sign-in could not be completed.");
+  }
+  return data.token;
+}
+
+export async function handleMicrosoftCallback(code) {
+  const token = await exchangeMicrosoftAuthorizationCode(code);
 
   const { data } = await apiRequest({
     method: "get",
@@ -189,7 +246,6 @@ export async function handleMicrosoftCallback(token) {
   }
 
   if (!isAllowedMobileRole(user.role)) {
-    await clearSessionStorage();
     throw new ApiError("Hallora Mobile is for faculty attendance only.", {
       code: "FORBIDDEN",
       status: 403,
@@ -197,7 +253,7 @@ export async function handleMicrosoftCallback(token) {
   }
 
   await persistSession(token, user);
-  return user;
+  return { token, user };
 }
 
 export async function getCachedUserSummary() {

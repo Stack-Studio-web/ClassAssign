@@ -85,11 +85,24 @@ export function getApiBaseUrl() {
   const extra = getExtraConfig();
   const allowHttp = resolveAllowHttp(extra);
   const protocol = allowHttp ? "http" : "https";
+  const configuredUrl = getConfiguredApiUrl(extra);
+
+  if (!__DEV__) {
+    if (!configuredUrl) {
+      throw new Error(
+        "EXPO_PUBLIC_API_URL is required for production builds. Configure it in EAS."
+      );
+    }
+    if (!configuredUrl.startsWith("https://") || isLoopbackUrl(configuredUrl)) {
+      throw new Error("Production builds require a non-loopback HTTPS API URL.");
+    }
+    return configuredUrl;
+  }
+
   const isPhysicalDevice = Constants.isDevice;
   const isAndroidEmulator = Platform.OS === "android" && !isPhysicalDevice;
   const isIosSimulator = Platform.OS === "ios" && !isPhysicalDevice;
 
-  const configuredUrl = getConfiguredApiUrl(extra);
   const metroHost = getExpoDevHost();
 
   // Physical device + Expo Go: never use localhost — phone cannot reach PC via loopback
@@ -145,12 +158,6 @@ export function getApiBaseUrl() {
   const envHost = extra.apiHost || process.env.EXPO_PUBLIC_API_HOST;
   if (envHost && !isLoopbackHost(envHost)) {
     return buildUrl(protocol, envHost, API_PORT);
-  }
-
-  if (!__DEV__) {
-    throw new Error(
-      "EXPO_PUBLIC_API_URL is required for production builds. Configure it in EAS secrets."
-    );
   }
 
   throw new Error(

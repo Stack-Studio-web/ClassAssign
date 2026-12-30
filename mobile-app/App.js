@@ -20,6 +20,10 @@ import TransferRequestScreen from "./src/screens/TransferRequestScreen";
 import QrScannerScreen from "./src/screens/QrScannerScreen";
 import { ALLOWED_MOBILE_ROLES } from "./src/constants";
 import { checkDeviceIntegrity } from "./src/services/securityService";
+import {
+  getMicrosoftCallbackErrorMessage,
+  parseMicrosoftCallbackUrl,
+} from "./src/services/authService";
 
 const Stack = createNativeStackNavigator();
 
@@ -91,29 +95,40 @@ function RootNavigator() {
 }
 
 function useMicrosoftDeepLink() {
-  const { loginWithMicrosoft } = useAuth();
+  const { loginWithMicrosoft, reportMicrosoftLoginError } = useAuth();
 
   useEffect(() => {
-    const handle = async ({ url }) => {
-      if (!url || !url.includes("hallora://auth")) return;
-      const matchToken = url.match(/[?&]token=([^&]+)/);
-      const matchError = url.match(/[?&]error=([^&]+)/);
-      if (matchError) return;
-      if (matchToken) {
-        try {
-          await loginWithMicrosoft(decodeURIComponent(matchToken[1]));
-        } catch {
-          /* surfaced on login screen via auth state */
-        }
+    const processUrl = async (url) => {
+      const callback = parseMicrosoftCallbackUrl(url);
+      if (!callback) return;
+      if (callback.error) {
+        reportMicrosoftLoginError(
+          getMicrosoftCallbackErrorMessage(callback.error)
+        );
+        return;
+      }
+      if (!callback.code) {
+        reportMicrosoftLoginError("Microsoft sign-in returned an invalid response.");
+        return;
+      }
+
+      try {
+        await loginWithMicrosoft(callback.code);
+      } catch (error) {
+        reportMicrosoftLoginError(
+          error?.message || "Microsoft login failed. Please try again."
+        );
       }
     };
 
-    const sub = Linking.addEventListener("url", handle);
+    const sub = Linking.addEventListener("url", ({ url }) => {
+      void processUrl(url);
+    });
     Linking.getInitialURL().then((url) => {
-      if (url) handle({ url });
+      if (url) void processUrl(url);
     });
     return () => sub.remove();
-  }, [loginWithMicrosoft]);
+  }, [loginWithMicrosoft, reportMicrosoftLoginError]);
 }
 
 function useNotificationPermission() {
