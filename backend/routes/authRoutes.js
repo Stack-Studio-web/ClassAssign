@@ -21,6 +21,17 @@ const { clearSessionCookie, isMobileClient } = require("../utils/cookieAuth");
 const SessionStore = require("../utils/sessionStore");
 const { resolveWorkspaceSessionFields } = require("../utils/workspaceScope");
 
+function getPostLoginRedirectPath(role, mustChangePassword = false) {
+  if (mustChangePassword) return "/change-password";
+
+  const normalizedRole = String(role || "").toLowerCase();
+  if (normalizedRole === "faculty") return "/faculty/dashboard";
+  if (["admin", "faculty_incharge", "hod"].includes(normalizedRole)) {
+    return "/dashboard";
+  }
+  return "/student/academic";
+}
+
 router.post("/login", loginLimiter, async (req, res) => {
   try {
     const loginBody = req.body && typeof req.body === "object" ? req.body : {};
@@ -90,11 +101,7 @@ router.post("/login", loginLimiter, async (req, res) => {
       await User.setMustChangePassword(user.id, true);
     }
 
-    const redirectTo = mustChangePassword
-      ? "/change-password"
-      : user.role_name === "faculty"
-        ? "/faculty/dashboard"
-        : "/student/academic";
+    const redirectTo = getPostLoginRedirectPath(user.role_name, mustChangePassword);
 
     const workspace = await resolveWorkspaceSessionFields(user);
 
@@ -195,10 +202,7 @@ router.post("/change-password", sessionAuth, async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Password updated successfully",
-      redirectTo:
-        user.role_name === "faculty"
-          ? "/faculty/dashboard"
-          : "/student/academic",
+      redirectTo: getPostLoginRedirectPath(user.role_name),
     });
   } catch (error) {
     console.error("Change password error:", error.message);

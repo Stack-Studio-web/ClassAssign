@@ -3,6 +3,13 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import Logo from "../assets/logo.png";
 import api, { fetchCurrentUser } from '../lib/api';
 
+function getPostLoginPath(user) {
+    if (user.mustChangePassword) return '/change-password';
+    if (user.role === 'faculty') return '/faculty/dashboard';
+    if (['admin', 'faculty_incharge', 'hod'].includes(user.role)) return '/dashboard';
+    return '/student/academic';
+}
+
 function Landing() {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
@@ -35,13 +42,7 @@ function Landing() {
             }
             setFlashMessage('Successfully logged in! Redirecting...');
             setTimeout(() => {
-                if (user.mustChangePassword) {
-                    navigate('/change-password', { replace: true });
-                } else if (user.role === 'faculty') {
-                    navigate('/faculty/dashboard', { replace: true });
-                } else {
-                    navigate('/student/academic', { replace: true });
-                }
+                navigate(getPostLoginPath(user), { replace: true });
             }, 800);
         } catch {
             setError('Failed to complete login');
