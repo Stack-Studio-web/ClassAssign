@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../lib/api";
 import {
@@ -6,13 +6,19 @@ import {
   CalendarDaysIcon,
   CheckCircleIcon,
   FunnelIcon,
+  ListBulletIcon,
   TrashIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
 import { useToast } from "../context/ToastContext";
 import { useConfirm } from "../context/ConfirmContext";
 import { getApiError, getApiErrorTitle } from "../lib/errors";
-import { examTypesMatch } from "../lib/examTypeNormalize";
+import TimetableCalendar from "../Components/timetable/TimetableCalendar";
+import {
+  filterScheduleRows,
+  getScheduleFilterOptions,
+  getScheduleIdentity,
+} from "../lib/timetableCalendar";
 
 /**
  * Completed Timetable — past-dated entries auto-moved from active Timetable.
@@ -28,13 +34,20 @@ export default function CompletedTimetable() {
   const [selectedSchedules, setSelectedSchedules] = useState([]);
   const [showFilters, setShowFilters] = useState(false);
   const [hasWriteAccess, setHasWriteAccess] = useState(false);
+  const [scheduleView, setScheduleView] = useState("calendar");
   const [filters, setFilters] = useState({
     dateFrom: "",
     dateTo: "",
     session: "",
     department: "",
     examType: "",
+    batch: "",
+    search: "",
   });
+  const scheduleFilterOptions = useMemo(
+    () => getScheduleFilterOptions(schedules),
+    [schedules]
+  );
 
   useEffect(() => {
     const userStr = sessionStorage.getItem("user");
@@ -71,31 +84,10 @@ export default function CompletedTimetable() {
   }, []);
 
   useEffect(() => {
-    let filtered = [...schedules];
-    if (filters.dateFrom) {
-      filtered = filtered.filter((s) => String(s.date).slice(0, 10) >= filters.dateFrom);
-    }
-    if (filters.dateTo) {
-      filtered = filtered.filter((s) => String(s.date).slice(0, 10) <= filters.dateTo);
-    }
-    if (filters.session) {
-      filtered = filtered.filter((s) => s.session === filters.session);
-    }
-    if (filters.department) {
-      filtered = filtered.filter((s) =>
-        String(s.department || "")
-          .toUpperCase()
-          .includes(filters.department.toUpperCase())
-      );
-    }
-    if (filters.examType) {
-      filtered = filtered.filter((s) =>
-        examTypesMatch(s.examType, filters.examType)
-      );
-    }
+    const filtered = filterScheduleRows(schedules, filters);
     setFilteredSchedules(filtered);
     setSelectedSchedules((prev) =>
-      prev.filter((id) => filtered.some((s) => s.uuid === id))
+      prev.filter((id) => filtered.some((schedule) => schedule.uuid === id))
     );
   }, [filters, schedules]);
 
@@ -106,24 +98,33 @@ export default function CompletedTimetable() {
       session: "",
       department: "",
       examType: "",
+      batch: "",
+      search: "",
     });
   };
 
   const toggleSelection = (uuid) => {
+    if (!uuid) return;
     setSelectedSchedules((prev) =>
       prev.includes(uuid) ? prev.filter((id) => id !== uuid) : [...prev, uuid]
     );
   };
 
   const handleSelectAll = () => {
-    if (
-      selectedSchedules.length === filteredSchedules.length &&
-      filteredSchedules.length > 0
-    ) {
-      setSelectedSchedules([]);
-    } else {
-      setSelectedSchedules(filteredSchedules.map((s) => s.uuid));
-    }
+    const visibleIds = filteredSchedules
+      .map((schedule) => schedule.uuid)
+      .filter(Boolean);
+    if (!visibleIds.length) return;
+
+    const visibleIdSet = new Set(visibleIds);
+    const allVisibleSelected = visibleIds.every((uuid) =>
+      selectedSchedules.includes(uuid)
+    );
+    setSelectedSchedules((selected) =>
+      allVisibleSelected
+        ? selected.filter((uuid) => !visibleIdSet.has(uuid))
+        : [...new Set([...selected, ...visibleIds])]
+    );
   };
 
   const handleDelete = async (uuid) => {
@@ -219,26 +220,60 @@ export default function CompletedTimetable() {
       <div className="px-4 md:px-8 py-2 md:py-4">
         <div className="flex flex-col gap-4 mb-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <h2 className="text-lg font-semibold text-gray-800 flex items-center gap-2">
-              <CalendarDaysIcon className="h-5 w-5 text-gray-500" />
+            <h2 className="font-[Quicksand,sans-serif] text-xl font-bold text-[#263238] flex items-center gap-2">
+              <CalendarDaysIcon className="h-5 w-5 text-[#087F80]" />
               Completed Schedules
             </h2>
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowFilters(!showFilters)}
-                className="h-11 md:h-12 px-4 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 font-medium text-sm flex items-center gap-2"
+                className="inline-flex h-10 items-center gap-2 rounded-xl border border-[#E5EBEB] bg-white px-3 text-sm font-medium text-[#263238] transition hover:bg-[#F5F8F8]"
               >
                 <FunnelIcon className="h-5 w-5" />
                 {showFilters ? "Hide Filters" : "Show Filters"}
               </button>
+              <div
+                role="group"
+                aria-label="Completed schedule view"
+                className="inline-flex rounded-xl border border-[#E5EBEB] bg-white p-1"
+              >
+                <button
+                  type="button"
+                  onClick={() => setScheduleView("calendar")}
+                  aria-pressed={scheduleView === "calendar"}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                    scheduleView === "calendar"
+                      ? "bg-[#D9F3F0] text-[#087F80]"
+                      : "text-[#6B7280] hover:bg-[#F5F8F8]"
+                  }`}
+                >
+                  <CalendarDaysIcon className="h-4 w-4" />
+                  Calendar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScheduleView("list")}
+                  aria-pressed={scheduleView === "list"}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                    scheduleView === "list"
+                      ? "bg-[#D9F3F0] text-[#087F80]"
+                      : "text-[#6B7280] hover:bg-[#F5F8F8]"
+                  }`}
+                >
+                  <ListBulletIcon className="h-4 w-4" />
+                  List
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={handleSelectAll}
-                className="h-11 md:h-12 px-4 rounded-xl bg-blue-100 hover:bg-blue-200 text-blue-700 font-medium text-sm"
+                className="h-10 rounded-xl border border-[#E5EBEB] bg-white px-3 text-sm font-medium text-[#263238] transition hover:bg-[#F5F8F8]"
               >
-                {selectedSchedules.length === filteredSchedules.length &&
-                filteredSchedules.length > 0
+                {filteredSchedules.length > 0 &&
+                filteredSchedules.every((schedule) =>
+                  selectedSchedules.includes(schedule.uuid)
+                )
                   ? "Deselect All"
                   : "Select All"}
               </button>
@@ -246,7 +281,7 @@ export default function CompletedTimetable() {
                 <button
                   type="button"
                   onClick={handleBulkDelete}
-                  className="h-11 md:h-12 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-medium text-sm flex items-center gap-2"
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#DC4545] px-3 text-sm font-semibold text-white transition hover:bg-red-700"
                 >
                   <TrashIcon className="h-5 w-5" />
                   Delete ({selectedSchedules.length})
@@ -254,92 +289,113 @@ export default function CompletedTimetable() {
               )}
             </div>
           </div>
-          <p className="text-sm text-gray-500">
+          <p className="text-xs text-[#6B7280]">
             Showing {filteredSchedules.length} of {schedules.length} schedule(s)
           </p>
         </div>
 
         {showFilters && (
-          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 md:p-6 mb-6">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="mb-6 rounded-2xl border border-[#E5EBEB] bg-white p-4 shadow-sm md:p-5">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <div>
-                <label className="block text-sm font-medium text-gray-600 mb-2">
-                  Date From
-                </label>
+                <label className="mb-2 block text-xs font-semibold text-[#6B7280]">Date From</label>
                 <input
                   type="date"
                   value={filters.dateFrom}
                   onChange={(e) =>
-                    setFilters({ ...filters, dateFrom: e.target.value })
+                    setFilters((previous) => ({ ...previous, dateFrom: e.target.value }))
                   }
-                  className="w-full h-11 px-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                  className="h-10 w-full rounded-xl border border-[#E5EBEB] px-3 text-sm text-[#263238] outline-none focus:border-[#16B8B0] focus:ring-2 focus:ring-[#D9F3F0]"
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-600 mb-2">
-                  Date To
-                </label>
+                <label className="mb-2 block text-xs font-semibold text-[#6B7280]">Date To</label>
                 <input
                   type="date"
                   value={filters.dateTo}
                   onChange={(e) =>
-                    setFilters({ ...filters, dateTo: e.target.value })
+                    setFilters((previous) => ({ ...previous, dateTo: e.target.value }))
                   }
-                  className="w-full h-11 px-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none text-sm"
+                  className="h-10 w-full rounded-xl border border-[#E5EBEB] px-3 text-sm text-[#263238] outline-none focus:border-[#16B8B0] focus:ring-2 focus:ring-[#D9F3F0]"
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-600 mb-2">
-                  Session
-                </label>
+                <label className="mb-2 block text-xs font-semibold text-[#6B7280]">Session</label>
                 <select
                   value={filters.session}
                   onChange={(e) =>
-                    setFilters({ ...filters, session: e.target.value })
+                    setFilters((previous) => ({ ...previous, session: e.target.value }))
                   }
-                  className="w-full h-11 px-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none text-sm bg-white"
+                  className="h-10 w-full rounded-xl border border-[#E5EBEB] bg-white px-3 text-sm text-[#263238] outline-none focus:border-[#16B8B0] focus:ring-2 focus:ring-[#D9F3F0]"
                 >
                   <option value="">All</option>
-                  <option value="FN">FN</option>
-                  <option value="AN">AN</option>
+                  {scheduleFilterOptions.sessions.map((session) => (
+                    <option key={session} value={session}>{session}</option>
+                  ))}
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-600 mb-2">
-                  Department
-                </label>
-                <input
-                  type="text"
-                  placeholder="BCS, BAD..."
+                <label className="mb-2 block text-xs font-semibold text-[#6B7280]">Department</label>
+                <select
                   value={filters.department}
                   onChange={(e) =>
-                    setFilters({ ...filters, department: e.target.value })
+                    setFilters((previous) => ({ ...previous, department: e.target.value }))
                   }
-                  className="w-full h-11 px-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none text-sm"
-                />
+                  className="h-10 w-full rounded-xl border border-[#E5EBEB] bg-white px-3 text-sm text-[#263238] outline-none focus:border-[#16B8B0] focus:ring-2 focus:ring-[#D9F3F0]"
+                >
+                  <option value="">All departments</option>
+                  {scheduleFilterOptions.departments.map((department) => (
+                    <option key={department} value={department}>{department}</option>
+                  ))}
+                </select>
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-600 mb-2">
-                  Exam Type
-                </label>
+                <label className="mb-2 block text-xs font-semibold text-[#6B7280]">Exam Type</label>
                 <select
                   value={filters.examType}
                   onChange={(e) =>
-                    setFilters({ ...filters, examType: e.target.value })
+                    setFilters((previous) => ({ ...previous, examType: e.target.value }))
                   }
-                  className="w-full h-11 px-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none text-sm bg-white"
+                  className="h-10 w-full rounded-xl border border-[#E5EBEB] bg-white px-3 text-sm text-[#263238] outline-none focus:border-[#16B8B0] focus:ring-2 focus:ring-[#D9F3F0]"
                 >
                   <option value="">All</option>
-                  <option value="SA1">SA1 (includes CAT 1)</option>
-                  <option value="SA2">SA2 (includes CAT 2)</option>
-                  <option value="SEM">Semester</option>
+                  {scheduleFilterOptions.examTypes.map((examType) => (
+                    <option key={examType} value={examType}>{examType}</option>
+                  ))}
                 </select>
               </div>
-              <div className="sm:col-span-2 lg:col-span-5">
+              <div>
+                <label className="mb-2 block text-xs font-semibold text-[#6B7280]">Academic batch</label>
+                <select
+                  value={filters.batch}
+                  onChange={(e) =>
+                    setFilters((previous) => ({ ...previous, batch: e.target.value }))
+                  }
+                  className="h-10 w-full rounded-xl border border-[#E5EBEB] bg-white px-3 text-sm text-[#263238] outline-none focus:border-[#16B8B0] focus:ring-2 focus:ring-[#D9F3F0]"
+                >
+                  <option value="">All batches</option>
+                  {scheduleFilterOptions.batches.map((batch) => (
+                    <option key={batch} value={batch}>{batch}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-2 block text-xs font-semibold text-[#6B7280]">Course search</label>
+                <input
+                  type="search"
+                  placeholder="Search course code or name"
+                  value={filters.search}
+                  onChange={(e) =>
+                    setFilters((previous) => ({ ...previous, search: e.target.value }))
+                  }
+                  className="h-10 w-full rounded-xl border border-[#E5EBEB] px-3 text-sm text-[#263238] outline-none placeholder:text-[#9CA3AF] focus:border-[#16B8B0] focus:ring-2 focus:ring-[#D9F3F0]"
+                />
+              </div>
+              <div className="flex items-end">
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className="h-11 px-4 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-medium text-sm inline-flex items-center gap-2"
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#EDF2F7] px-3 text-sm font-medium text-[#263238] transition hover:bg-[#E2E8F0]"
                 >
                   <XMarkIcon className="h-4 w-4" />
                   Clear Filters
@@ -349,6 +405,15 @@ export default function CompletedTimetable() {
           </div>
         )}
 
+        <div className={scheduleView === "calendar" ? "" : "hidden"}>
+          <TimetableCalendar
+            schedules={filteredSchedules}
+            allSchedules={schedules}
+            status="completed"
+          />
+        </div>
+
+        {scheduleView === "list" && (
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="min-w-[900px] md:min-w-full">
@@ -358,8 +423,10 @@ export default function CompletedTimetable() {
                     <input
                       type="checkbox"
                       checked={
-                        selectedSchedules.length === filteredSchedules.length &&
-                        filteredSchedules.length > 0
+                        filteredSchedules.length > 0 &&
+                        filteredSchedules.every((schedule) =>
+                          selectedSchedules.includes(schedule.uuid)
+                        )
                       }
                       onChange={handleSelectAll}
                       className="w-4 h-4 cursor-pointer rounded border-gray-300"
@@ -406,9 +473,9 @@ export default function CompletedTimetable() {
                     </td>
                   </tr>
                 ) : (
-                  filteredSchedules.map((schedule) => (
+                  filteredSchedules.map((schedule, index) => (
                     <tr
-                      key={schedule.uuid}
+                      key={schedule.uuid || getScheduleIdentity(schedule, index)}
                       className="hover:bg-gray-50/50 transition-colors"
                     >
                       <td className="px-4 md:px-6 py-3 md:py-4">
@@ -476,6 +543,7 @@ export default function CompletedTimetable() {
             </table>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

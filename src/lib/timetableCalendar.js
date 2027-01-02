@@ -3,6 +3,14 @@ import {
   examTypesMatch,
 } from "./examTypeNormalize.js";
 
+export const CALENDAR_TIME_SLOTS = [
+  { key: "08-10", label: "08:00 AM – 10:00 AM", shortLabel: "08–10 AM", start: 8 * 3600, end: 10 * 3600 },
+  { key: "10-12", label: "10:00 AM – 12:00 PM", shortLabel: "10 AM–12 PM", start: 10 * 3600, end: 12 * 3600 },
+  { key: "12-14", label: "12:00 PM – 02:00 PM", shortLabel: "12–2 PM", start: 12 * 3600, end: 14 * 3600 },
+  { key: "14-16", label: "02:00 PM – 04:00 PM", shortLabel: "2–4 PM", start: 14 * 3600, end: 16 * 3600 },
+  { key: "16-18", label: "04:00 PM – 06:00 PM", shortLabel: "4–6 PM", start: 16 * 3600, end: 18 * 3600 },
+];
+
 export function toLocalDateKey(date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -82,6 +90,16 @@ export function getScheduleBatchLabel(schedule) {
 
 export function getScheduleSessionKey(schedule) {
   return String(schedule?.session ?? "").trim().toUpperCase() || "UNASSIGNED";
+}
+
+export function getSessionFromStartTime(value) {
+  const seconds = parseTimeSeconds(value);
+  if (seconds == null) return "";
+  return seconds < 12 * 3600 ? "FN" : "AN";
+}
+
+export function isScheduleCompleted(schedule) {
+  return String(schedule?.status ?? "").trim().toUpperCase() === "COMPLETED";
 }
 
 export function getScheduleIdentity(schedule, index = 0) {
@@ -168,22 +186,66 @@ export function getScheduleFilterOptions(schedules) {
   };
 }
 
-export function groupSchedulesByDateAndSession(schedules) {
+export function getScheduleTimeSlotIndexes(schedule) {
+  const start = parseTimeSeconds(schedule?.startTime);
+  const end = parseTimeSeconds(schedule?.endTime);
+  if (start == null || end == null || start >= end) return [];
+
+  return CALENDAR_TIME_SLOTS.flatMap((slot, index) =>
+    start < slot.end && end > slot.start ? [index] : []
+  );
+}
+
+export function getScheduleRangeNote(schedule) {
+  const start = parseTimeSeconds(schedule?.startTime);
+  const end = parseTimeSeconds(schedule?.endTime);
+  if (start == null || end == null || start >= end) {
+    return "Invalid time · shown outside the time slots";
+  }
+
+  const startsBefore = start < CALENDAR_TIME_SLOTS[0].start;
+  const endsAfter =
+    end > CALENDAR_TIME_SLOTS[CALENDAR_TIME_SLOTS.length - 1].end;
+  if (startsBefore && endsAfter) return "Starts before 08:00 AM · ends after 06:00 PM";
+  if (startsBefore) return "Starts before 08:00 AM";
+  if (endsAfter) return "Ends after 06:00 PM";
+  if (!getScheduleTimeSlotIndexes(schedule).length) {
+    return "Outside 08:00 AM–06:00 PM · shown below";
+  }
+  return "";
+}
+
+export function groupSchedulesByDateAndTimeSlot(schedules) {
   const groups = new Map();
+  const undated = [];
 
   for (const schedule of schedules) {
     const dateKey = getLocalDateKey(schedule?.date);
-    if (!dateKey) continue;
+    if (!dateKey) {
+      undated.push(schedule);
+      continue;
+    }
 
-    const sessionKey = getScheduleSessionKey(schedule);
-    if (!groups.has(dateKey)) groups.set(dateKey, new Map());
-    const dateSessions = groups.get(dateKey);
-    if (!dateSessions.has(sessionKey)) dateSessions.set(sessionKey, []);
-    dateSessions.get(sessionKey).push(schedule);
+    if (!groups.has(dateKey)) {
+      groups.set(dateKey, {
+        slots: new Map(CALENDAR_TIME_SLOTS.map((slot) => [slot.key, []])),
+        overflow: [],
+      });
+    }
+    const dateGroup = groups.get(dateKey);
+    const slotIndexes = getScheduleTimeSlotIndexes(schedule);
+    if (!slotIndexes.length) {
+      dateGroup.overflow.push(schedule);
+      continue;
+    }
+    for (const slotIndex of slotIndexes) {
+      dateGroup.slots.get(CALENDAR_TIME_SLOTS[slotIndex].key).push(schedule);
+    }
   }
 
-  for (const sessions of groups.values()) {
-    for (const rows of sessions.values()) {
+  for (const dateGroup of groups.values()) {
+    const rowsBySlot = [...dateGroup.slots.values(), dateGroup.overflow];
+    for (const rows of rowsBySlot) {
       rows.sort((left, right) => {
         const leftTime = parseTimeSeconds(left?.startTime);
         const rightTime = parseTimeSeconds(right?.startTime);
@@ -195,7 +257,7 @@ export function groupSchedulesByDateAndSession(schedules) {
     }
   }
 
-  return groups;
+  return { byDate: groups, undated };
 }
 
 export function parseTimeSeconds(value) {
@@ -211,6 +273,12 @@ export function parseTimeSeconds(value) {
   if (hours > 23 || minutes > 59 || seconds > 59) return null;
 
   return hours * 3600 + minutes * 60 + seconds + fractional;
+}
+
+export function isValidTimeRange(startTime, endTime) {
+  const start = parseTimeSeconds(startTime);
+  const end = parseTimeSeconds(endTime);
+  return start != null && end != null && end > start;
 }
 
 export function schedulesOverlap(left, right) {
@@ -266,21 +334,6 @@ function sameCourseDuplicate(left, right) {
   );
 }
 
-function sameTimeSlot(left, right) {
-  const leftStart = parseTimeSeconds(left?.startTime);
-  const rightStart = parseTimeSeconds(right?.startTime);
-  const leftEnd = parseTimeSeconds(left?.endTime);
-  const rightEnd = parseTimeSeconds(right?.endTime);
-  return (
-    leftStart != null &&
-    rightStart != null &&
-    leftEnd != null &&
-    rightEnd != null &&
-    leftStart === rightStart &&
-    leftEnd === rightEnd
-  );
-}
-
 function differentDepartments(left, right) {
   const leftDepartment = String(left?.department ?? "").trim().toLocaleLowerCase();
   const rightDepartment = String(right?.department ?? "").trim().toLocaleLowerCase();
@@ -296,7 +349,7 @@ function emptyConflicts() {
     timeOverlaps: [],
     sameBatchOverlaps: [],
     sameCourseDuplicates: [],
-    crossDepartmentSameSlots: [],
+    crossDepartmentOverlaps: [],
   };
 }
 
@@ -338,8 +391,8 @@ export function getScheduleConflictMap(schedules) {
           addPair(left, right, "sameCourseDuplicates");
         }
 
-        if (sameTimeSlot(left, right) && differentDepartments(left, right)) {
-          addPair(left, right, "crossDepartmentSameSlots");
+        if (overlaps && differentDepartments(left, right)) {
+          addPair(left, right, "crossDepartmentOverlaps");
         }
       }
     }

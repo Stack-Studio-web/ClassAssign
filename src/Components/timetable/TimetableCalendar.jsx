@@ -8,14 +8,18 @@ import {
 } from "@heroicons/react/24/outline";
 import {
   addCalendarDays,
+  CALENDAR_TIME_SLOTS,
   dateFromLocalKey,
   getCalendarDates,
   getLocalDateKey,
   getScheduleBatchLabel,
   getScheduleConflictMap,
   getScheduleIdentity,
+  getScheduleRangeNote,
   getScheduleSessionKey,
-  groupSchedulesByDateAndSession,
+  getScheduleTimeSlotIndexes,
+  groupSchedulesByDateAndTimeSlot,
+  isScheduleCompleted,
   toLocalDateKey,
 } from "../../lib/timetableCalendar";
 import { examTypesMatch } from "../../lib/examTypeNormalize";
@@ -25,8 +29,6 @@ const MODES = [
   { value: "12days", label: "12 Days" },
   { value: "month", label: "Month" },
 ];
-
-const BASE_SESSIONS = ["FN", "AN"];
 
 function localToday() {
   const now = new Date();
@@ -53,9 +55,21 @@ function formatDateLong(dateKey) {
     : "Date not available";
 }
 
+function sessionLabel(session) {
+  if (session === "FN") return "FN · Forenoon";
+  if (session === "AN") return "AN · Afternoon";
+  return session === "UNASSIGNED" ? "Session not set" : session;
+}
+
 function formatTime(value) {
   const raw = String(value ?? "").trim();
   return raw ? raw.slice(0, 5) : "—";
+}
+
+function formatCompletionTimestamp(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 }
 
 function getExamPalette(value) {
@@ -75,23 +89,6 @@ function getExamPalette(value) {
     return "border-orange-200 bg-orange-50 text-orange-900";
   }
   return "border-[#BDE7E2] bg-[#EAF8F6] text-[#087F80]";
-}
-
-function sessionLabel(session) {
-  if (session === "FN") return "FN · Forenoon";
-  if (session === "AN") return "AN · Afternoon";
-  return session === "UNASSIGNED" ? "Session not set" : session;
-}
-
-function getSessions(schedules) {
-  const otherSessions = [
-    ...new Set(
-      schedules
-        .map(getScheduleSessionKey)
-        .filter((session) => !BASE_SESSIONS.includes(session))
-    ),
-  ].sort((left, right) => left.localeCompare(right));
-  return [...BASE_SESSIONS, ...otherSessions];
 }
 
 function getRangeLabel(mode, dates, anchorDate) {
@@ -132,12 +129,29 @@ function ConflictWarning({ conflicts }) {
   );
 }
 
-function ExamScheduleCard({ schedule, conflicts, onClick, compact = false }) {
+function ExamScheduleCard({
+  schedule,
+  conflicts,
+  onClick,
+  compact = false,
+  slotIndex,
+}) {
   const courseCode = String(schedule?.courseCode ?? "").trim() || "Course";
   const courseName = String(schedule?.courseName ?? "").trim();
   const department = String(schedule?.department ?? "").trim();
   const batch = getScheduleBatchLabel(schedule);
   const examType = String(schedule?.examType ?? "").trim() || "Exam";
+  const rangeNote = getScheduleRangeNote(schedule);
+  const slotIndexes = getScheduleTimeSlotIndexes(schedule);
+  const position = slotIndexes.indexOf(slotIndex);
+  const continuation =
+    slotIndex == null || slotIndexes.length < 2
+      ? ""
+      : position === 0
+        ? "Continues in next slot"
+        : position === slotIndexes.length - 1
+          ? "Continues from previous slot"
+          : "Continues across slots";
 
   return (
     <button
@@ -158,8 +172,15 @@ function ExamScheduleCard({ schedule, conflicts, onClick, compact = false }) {
             </p>
           )}
         </div>
-        <span className="shrink-0 rounded-full bg-white/75 px-1.5 py-0.5 text-[9px] font-bold">
-          {examType}
+        <span className="flex shrink-0 flex-col items-end gap-1">
+          <span className="rounded-full bg-white/75 px-1.5 py-0.5 text-[9px] font-bold">
+            {examType}
+          </span>
+          {isScheduleCompleted(schedule) && (
+            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[8px] font-semibold text-emerald-800">
+              Completed
+            </span>
+          )}
         </span>
       </div>
       <div className="mt-1 flex min-w-0 items-center justify-between gap-1.5 text-[10px] opacity-80">
@@ -168,9 +189,14 @@ function ExamScheduleCard({ schedule, conflicts, onClick, compact = false }) {
         </span>
         <ConflictWarning conflicts={conflicts} />
       </div>
-      {!compact && (department || batch) && (
+      {(continuation || rangeNote) && (
+        <p className="mt-1 truncate text-[9px] font-semibold opacity-75">
+          {[continuation, rangeNote].filter(Boolean).join(" · ")}
+        </p>
+      )}
+      {(department || (!compact && batch)) && (
         <p className="mt-1 truncate text-[10px] opacity-75">
-          {[department, batch].filter(Boolean).join(" · ")}
+          {[department, compact ? "" : batch].filter(Boolean).join(" · ")}
         </p>
       )}
     </button>
@@ -184,13 +210,13 @@ function ConflictDetails({ conflicts }) {
     ["Actual time overlaps", conflicts.timeOverlaps],
     ["Same-batch overlaps", conflicts.sameBatchOverlaps],
     ["Same-course duplicates", conflicts.sameCourseDuplicates],
-    ["Different departments in the same slot", conflicts.crossDepartmentSameSlots],
+    ["Different departments with overlapping times", conflicts.crossDepartmentOverlaps],
   ].filter(([, schedules]) => schedules.length > 0);
 
   if (!items.length) {
     return (
       <p className="rounded-xl bg-[#F5F8F8] px-3 py-2 text-xs text-[#6B7280]">
-        No schedule-level conflicts detected in the loaded active schedules.
+        No schedule-level conflicts detected in the loaded schedules.
       </p>
     );
   }
@@ -219,7 +245,7 @@ function ConflictDetails({ conflicts }) {
   );
 }
 
-function ScheduleFields({ schedule }) {
+function ScheduleFields({ schedule, showCompletionDetails = false }) {
   const fields = [
     ["Course name", schedule?.courseName],
     ["Course code", schedule?.courseCode],
@@ -233,6 +259,12 @@ function ScheduleFields({ schedule }) {
       `${formatTime(schedule?.startTime)} – ${formatTime(schedule?.endTime)}`,
     ],
   ];
+  if (showCompletionDetails) {
+    fields.push(
+      ["Completion status", schedule?.status],
+      ["Completed at", formatCompletionTimestamp(schedule?.completedAt)]
+    );
+  }
 
   return (
     <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -253,7 +285,12 @@ function ScheduleFields({ schedule }) {
   );
 }
 
-function ScheduleDetailsModal({ schedule, conflicts, onClose }) {
+function ScheduleDetailsModal({
+  schedule,
+  conflicts,
+  onClose,
+  showCompletionDetails,
+}) {
   useEffect(() => {
     if (!schedule) return undefined;
     const closeOnEscape = (event) => {
@@ -301,7 +338,10 @@ function ScheduleDetailsModal({ schedule, conflicts, onClose }) {
             <XMarkIcon className="h-5 w-5" />
           </button>
         </div>
-        <ScheduleFields schedule={schedule} />
+        <ScheduleFields
+          schedule={schedule}
+          showCompletionDetails={showCompletionDetails}
+        />
         <div className="mt-4">
           <h4 className="mb-2 text-sm font-semibold text-[#263238]">
             Schedule checks
@@ -313,7 +353,15 @@ function ScheduleDetailsModal({ schedule, conflicts, onClose }) {
   );
 }
 
-function MultipleExamModal({ dateKey, session, schedules, conflicts, onClose, onOpenSchedule }) {
+function MultipleExamModal({
+  dateKey,
+  slotLabel,
+  schedules,
+  conflicts,
+  onClose,
+  onOpenSchedule,
+  showCompletionDetails,
+}) {
   useEffect(() => {
     if (!dateKey) return undefined;
     const closeOnEscape = (event) => {
@@ -341,7 +389,7 @@ function MultipleExamModal({ dateKey, session, schedules, conflicts, onClose, on
         <div className="mb-4 flex items-start justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-[#087F80]">
-              {sessionLabel(session)}
+              {slotLabel}
             </p>
             <h3
               id="timetable-multiple-exams-title"
@@ -381,10 +429,18 @@ function MultipleExamModal({ dateKey, session, schedules, conflicts, onClose, on
                   <span className="text-sm font-semibold text-[#263238]">
                     {String(schedule?.courseCode ?? "").trim() || "Course"}
                   </span>
+                  {isScheduleCompleted(schedule) && (
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-800">
+                      Completed
+                    </span>
+                  )}
                 </div>
                 <ConflictWarning conflicts={conflicts.get(schedule)} />
               </div>
-              <ScheduleFields schedule={schedule} />
+              <ScheduleFields
+                schedule={schedule}
+                showCompletionDetails={showCompletionDetails}
+              />
               <div className="mt-3">
                 <ConflictDetails conflicts={conflicts.get(schedule)} />
               </div>
@@ -403,9 +459,10 @@ function MultipleExamModal({ dateKey, session, schedules, conflicts, onClose, on
   );
 }
 
-function SessionSchedules({
+function TimeSlotSchedules({
   dateKey,
-  session,
+  slotLabel,
+  slotIndex,
   schedules,
   conflicts,
   compact,
@@ -416,7 +473,7 @@ function SessionSchedules({
   const hiddenCount = Math.max(0, schedules.length - visibleSchedules.length);
 
   return (
-    <div className="min-h-[78px] space-y-1.5">
+    <div className={`${compact ? "min-h-[24px] space-y-1" : "min-h-[78px] space-y-1.5"}`}>
       {visibleSchedules.map((schedule, index) => (
         <ExamScheduleCard
           key={schedule?.uuid || getScheduleIdentity(schedule, index)}
@@ -424,12 +481,13 @@ function SessionSchedules({
           conflicts={conflicts.get(schedule)}
           onClick={onOpenSchedule}
           compact={compact}
+          slotIndex={slotIndex}
         />
       ))}
       {hiddenCount > 0 && (
         <button
           type="button"
-          onClick={() => onShowAll({ dateKey, session, schedules })}
+          onClick={() => onShowAll({ dateKey, slotLabel, schedules })}
           className="rounded-md px-1 py-1 text-xs font-semibold text-[#087F80] hover:bg-[#D9F3F0]"
         >
           +{hiddenCount} more
@@ -441,7 +499,6 @@ function SessionSchedules({
 
 function WeeklyCalendarGrid({
   dates,
-  sessions,
   grouped,
   todayKey,
   selectedDateKey,
@@ -458,7 +515,7 @@ function WeeklyCalendarGrid({
     <div className="overflow-x-auto">
       <div className="grid min-w-max" style={gridStyle}>
         <div className="sticky left-0 z-20 flex items-end border-b border-r border-[#E5EBEB] bg-[#F5F8F8] px-3 pb-3 text-[10px] font-bold uppercase tracking-wide text-[#6B7280]">
-          Session
+          Time slot
         </div>
         {dates.map((date) => {
           const key = toLocalDateKey(date);
@@ -491,30 +548,32 @@ function WeeklyCalendarGrid({
           );
         })}
 
-        {sessions.map((session) => (
-          <React.Fragment key={session}>
-            <div className="sticky left-0 z-10 flex min-h-[82px] flex-col justify-center border-b border-r border-[#E5EBEB] bg-[#F5F8F8] px-3">
-              <span className="font-[Quicksand,sans-serif] text-sm font-bold text-[#263238]">
-                {session === "UNASSIGNED" ? "—" : session}
-              </span>
-              <span className="text-[10px] text-[#6B7280]">
-                {sessionLabel(session).replace(`${session} · `, "")}
+        {CALENDAR_TIME_SLOTS.map((slot, slotIndex) => (
+          <React.Fragment key={slot.key}>
+            <div
+              title={slot.label}
+              className="sticky left-0 z-10 flex min-h-[82px] flex-col justify-center border-b border-r border-[#E5EBEB] bg-[#F5F8F8] px-3"
+            >
+              <span className="font-[Quicksand,sans-serif] text-xs font-bold text-[#263238]">
+                {slot.label}
               </span>
             </div>
             {dates.map((date) => {
               const dateKey = toLocalDateKey(date);
               const isWeekend = date.getDay() === 0 || date.getDay() === 6;
-              const items = grouped.get(dateKey)?.get(session) || [];
+              const items =
+                grouped.byDate.get(dateKey)?.slots.get(slot.key) || [];
               return (
                 <div
-                  key={`${dateKey}-${session}`}
+                  key={`${dateKey}-${slot.key}`}
                   className={`min-h-[82px] border-b border-r border-[#E5EBEB] p-1.5 ${
                     isWeekend ? "bg-[#FBFCFC]" : "bg-white"
                   }`}
                 >
-                  <SessionSchedules
+                  <TimeSlotSchedules
                     dateKey={dateKey}
-                    session={session}
+                    slotLabel={slot.label}
+                    slotIndex={slotIndex}
                     schedules={items}
                     conflicts={conflicts}
                     onOpenSchedule={onOpenSchedule}
@@ -525,6 +584,32 @@ function WeeklyCalendarGrid({
             })}
           </React.Fragment>
         ))}
+        <div className="sticky left-0 z-10 flex min-h-[76px] flex-col justify-center border-b border-r border-[#E5EBEB] bg-amber-50 px-3">
+          <span className="text-xs font-bold text-amber-900">Outside hours</span>
+          <span className="text-[10px] text-amber-800">or invalid time</span>
+        </div>
+        {dates.map((date) => {
+          const dateKey = toLocalDateKey(date);
+          const isWeekend = date.getDay() === 0 || date.getDay() === 6;
+          const items = grouped.byDate.get(dateKey)?.overflow || [];
+          return (
+            <div
+              key={`${dateKey}-overflow`}
+              className={`min-h-[76px] border-b border-r border-[#E5EBEB] p-1.5 ${
+                isWeekend ? "bg-amber-50/50" : "bg-amber-50/30"
+              }`}
+            >
+              <TimeSlotSchedules
+                dateKey={dateKey}
+                slotLabel="Outside 08:00 AM–06:00 PM or invalid time"
+                schedules={items}
+                conflicts={conflicts}
+                onOpenSchedule={onOpenSchedule}
+                onShowAll={onShowAll}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -532,7 +617,6 @@ function WeeklyCalendarGrid({
 
 function MonthlyCalendarGrid({
   dates,
-  sessions,
   grouped,
   anchorDate,
   todayKey,
@@ -569,7 +653,7 @@ function MonthlyCalendarGrid({
             const isWeekend = date.getDay() === 0 || date.getDay() === 6;
             const isToday = dateKey === todayKey;
             const isSelected = dateKey === selectedDateKey;
-            const sessionGroups = grouped.get(dateKey);
+            const dateGroup = grouped.byDate.get(dateKey);
 
             return (
               <div
@@ -596,20 +680,25 @@ function MonthlyCalendarGrid({
                   )}
                 </button>
 
-                <div className="space-y-2">
-                  {sessions.map((session) => {
-                    const items = sessionGroups?.get(session) || [];
+                <div className="space-y-1">
+                  {CALENDAR_TIME_SLOTS.map((slot, slotIndex) => {
+                    const items = dateGroup?.slots.get(slot.key) || [];
                     return (
                       <div
-                        key={`${dateKey}-${session}`}
-                        className="border-t border-dashed border-[#E5EBEB] pt-1.5 first:border-t-0 first:pt-0"
+                        key={`${dateKey}-${slot.key}`}
+                        className="border-t border-dashed border-[#E5EBEB] pt-1"
                       >
-                        <p className="mb-1 text-[9px] font-bold uppercase tracking-wide text-[#6B7280]">
-                          {session === "UNASSIGNED" ? "Other" : session}
+                        <p
+                          title={slot.label}
+                          aria-label={slot.label}
+                          className="mb-0.5 text-[9px] font-bold text-[#6B7280]"
+                        >
+                          {slot.shortLabel}
                         </p>
-                        <SessionSchedules
+                        <TimeSlotSchedules
                           dateKey={dateKey}
-                          session={session}
+                          slotLabel={slot.label}
+                          slotIndex={slotIndex}
                           schedules={items}
                           conflicts={conflicts}
                           compact
@@ -619,6 +708,20 @@ function MonthlyCalendarGrid({
                       </div>
                     );
                   })}
+                  <div className="border-t border-dashed border-amber-200 pt-1">
+                    <p className="mb-0.5 text-[9px] font-bold text-amber-800">
+                      Outside / invalid
+                    </p>
+                    <TimeSlotSchedules
+                      dateKey={dateKey}
+                      slotLabel="Outside 08:00 AM–06:00 PM or invalid time"
+                      schedules={dateGroup?.overflow || []}
+                      conflicts={conflicts}
+                      compact
+                      onOpenSchedule={onOpenSchedule}
+                      onShowAll={onShowAll}
+                    />
+                  </div>
                 </div>
               </div>
             );
@@ -629,7 +732,11 @@ function MonthlyCalendarGrid({
   );
 }
 
-export default function TimetableCalendar({ schedules, allSchedules }) {
+export default function TimetableCalendar({
+  schedules,
+  allSchedules = schedules,
+  status = "active",
+}) {
   const [mode, setMode] = useState("week");
   const [anchorDate, setAnchorDate] = useState(localToday);
   const [selectedDateKey, setSelectedDateKey] = useState(() =>
@@ -643,14 +750,14 @@ export default function TimetableCalendar({ schedules, allSchedules }) {
     [mode, anchorDate]
   );
   const grouped = useMemo(
-    () => groupSchedulesByDateAndSession(schedules),
+    () => groupSchedulesByDateAndTimeSlot(schedules),
     [schedules]
   );
+  const undatedSchedules = grouped.undated;
   const conflicts = useMemo(
     () => getScheduleConflictMap(allSchedules),
     [allSchedules]
   );
-  const sessions = useMemo(() => getSessions(schedules), [schedules]);
   const todayKey = getLocalDateKey(new Date());
   const overlapCount = schedules.filter(
     (schedule) => conflicts.get(schedule)?.timeOverlaps.length
@@ -690,8 +797,8 @@ export default function TimetableCalendar({ schedules, allSchedules }) {
     setSelectedDateKey(toLocalDateKey(date));
   };
 
-  const openMoreSchedules = ({ dateKey, session, schedules: cellSchedules }) => {
-    setExpandedCell({ dateKey, session, schedules: cellSchedules });
+  const openMoreSchedules = ({ dateKey, slotLabel, schedules: cellSchedules }) => {
+    setExpandedCell({ dateKey, slotLabel, schedules: cellSchedules });
   };
 
   const closeMoreSchedules = () => setExpandedCell(null);
@@ -706,7 +813,9 @@ export default function TimetableCalendar({ schedules, allSchedules }) {
           </div>
           <div className="min-w-0">
             <h3 className="font-[Quicksand,sans-serif] text-lg font-bold text-[#263238]">
-              Exam calendar
+              {status === "completed"
+                ? "Completed exam calendar"
+                : "Exam calendar"}
             </h3>
             <p className="truncate text-xs text-[#6B7280]">
               {getRangeLabel(mode, dates, anchorDate)} · {schedules.length} shown
@@ -775,7 +884,6 @@ export default function TimetableCalendar({ schedules, allSchedules }) {
       {mode === "month" ? (
         <MonthlyCalendarGrid
           dates={dates}
-          sessions={sessions}
           grouped={grouped}
           anchorDate={anchorDate}
           todayKey={todayKey}
@@ -788,7 +896,6 @@ export default function TimetableCalendar({ schedules, allSchedules }) {
       ) : (
         <WeeklyCalendarGrid
           dates={dates}
-          sessions={sessions}
           grouped={grouped}
           todayKey={todayKey}
           selectedDateKey={selectedDateKey}
@@ -797,6 +904,22 @@ export default function TimetableCalendar({ schedules, allSchedules }) {
           onOpenSchedule={setSelectedSchedule}
           onShowAll={openMoreSchedules}
         />
+      )}
+
+      {undatedSchedules.length > 0 && (
+        <div className="border-t border-amber-200 bg-amber-50/60 p-3">
+          <p className="mb-2 text-xs font-semibold text-amber-900">
+            {undatedSchedules.length} schedule(s) have no valid date and cannot be placed on the calendar.
+          </p>
+          <TimeSlotSchedules
+            dateKey="undated"
+            slotLabel="Date unavailable"
+            schedules={undatedSchedules}
+            conflicts={conflicts}
+            onOpenSchedule={setSelectedSchedule}
+            onShowAll={openMoreSchedules}
+          />
+        </div>
       )}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[#E5EBEB] bg-[#F5F8F8]/70 px-4 py-3 text-[10px] text-[#6B7280]">
@@ -823,10 +946,11 @@ export default function TimetableCalendar({ schedules, allSchedules }) {
         schedule={selectedSchedule}
         conflicts={selectedSchedule ? conflicts.get(selectedSchedule) : null}
         onClose={closeScheduleDetails}
+        showCompletionDetails={status === "completed"}
       />
       <MultipleExamModal
         dateKey={expandedCell?.dateKey}
-        session={expandedCell?.session}
+        slotLabel={expandedCell?.slotLabel}
         schedules={expandedCell?.schedules || []}
         conflicts={conflicts}
         onClose={closeMoreSchedules}
@@ -834,6 +958,7 @@ export default function TimetableCalendar({ schedules, allSchedules }) {
           setExpandedCell(null);
           setSelectedSchedule(schedule);
         }}
+        showCompletionDetails={status === "completed"}
       />
     </section>
   );

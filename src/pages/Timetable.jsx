@@ -16,6 +16,8 @@ import {
   filterScheduleRows,
   getScheduleIdentity,
   getScheduleFilterOptions,
+  getSessionFromStartTime,
+  isValidTimeRange,
 } from "../lib/timetableCalendar";
 
 const Timetable = () => {
@@ -426,6 +428,11 @@ const Timetable = () => {
       return;
     }
 
+    if (!isValidTimeRange(manualData.startTime, manualData.endTime)) {
+      setMessage("⚠️ End Time must be later than Start Time");
+      return;
+    }
+
     if (studentsLoading) {
       setMessage("⚠️ Wait for the student list to finish loading");
       return;
@@ -707,7 +714,15 @@ const Timetable = () => {
                   <input
                     type="time"
                     value={manualData.startTime}
-                    onChange={(e) => setManualData({ ...manualData, startTime: e.target.value })}
+                    onChange={(e) => {
+                      const startTime = e.target.value;
+                      const session = getSessionFromStartTime(startTime);
+                      setManualData((previous) => ({
+                        ...previous,
+                        startTime,
+                        ...(session ? { session } : {}),
+                      }));
+                    }}
                     disabled={!hasWriteAccess}
                     className="w-full h-11 md:h-12 px-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none disabled:bg-gray-100 disabled:cursor-not-allowed"
                   />
@@ -727,7 +742,8 @@ const Timetable = () => {
                   <select
                     value={manualData.session}
                     onChange={(e) => setManualData({ ...manualData, session: e.target.value })}
-                    disabled={!hasWriteAccess}
+                    disabled={!hasWriteAccess || Boolean(manualData.startTime)}
+                    title="Automatically selected from Start Time"
                     className="w-full h-11 md:h-12 px-4 rounded-xl border border-gray-200 focus:ring-2 focus:ring-blue-500 outline-none disabled:bg-gray-100 disabled:cursor-not-allowed bg-white"
                   >
                     <option value="FN">FN</option>
