@@ -4,6 +4,7 @@ import { Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-
 import { fetchCurrentUser } from './lib/api';
 import { useToast } from './context/ToastContext';
 import Landing from './pages/Landing';
+import Dashboard from './pages/Dashboard';
 import ChangePassword from './pages/ChangePassword';
 import Layout from './Components/Layout';
 import Allotment from './pages/Allotment';import LabAllotment from './pages/LabAllotment';
@@ -126,6 +127,15 @@ function App() {
         element={
           <AuthGuard>
             <ChangePassword />
+          </AuthGuard>
+        }
+      />
+
+      <Route
+        path="/dashboard"
+        element={
+          <AuthGuard>
+            <Layout><Dashboard /></Layout>
           </AuthGuard>
         }
       />
